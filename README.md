@@ -1,0 +1,95 @@
+# SnapSubPlayer
+
+**TinyASR + 내장 `llama.cpp` (`Hy-MT3`) / 외부 API + `mpv` (`ModernZ` OSC) 기반 초경량 실시간 선행(Lookahead) 자막·번역 플레이어**
+
+- 별도 Python / uv / Ollama / CUDA Toolkit 설치 없이 동작합니다 (`ffmpeg`가 PATH 또는 `runtime/ffmpeg/`에 있으면 사용).
+- **CPU 전용 초고속 음성 인식 (`tinyasr`, VRAM 0 MB, 기본 `4s/2s` 슬라이딩 윈도우 + `Silero VAD` + `tinylid`)** + **GPU 전담 번역 (`llama-server` + `Hy-MT3` 7B / 1.8B / 30B-A3B)** 또는 **외부 OpenAI 호환 API**를 지원합니다.
+- **선행 디코딩(Lookahead)** 으로 시청 위치보다 앞서 추출·번역을 완료하고, 건너뛰기(seek) 시에는 `Debounce + Generation 취소 + Pre-roll(-4s) + 2단계 패스트 스타트`로 빠르게 복구합니다.
+- **유휴 시간 백그라운드 빈 구간 자동 채우기 (`전체 자동 채우기`)** + **전체 커버리지 `%` 표시** + **저장 시 빈 구간 마저 채우고 전체 SRT 저장**을 지원해 영상을 건너뛰며 시청해도 온전한 전체 자막을 만들 수 있습니다.
+- `tinylid`(78개 언어 자동 감지) + TinyASR 38개 모델 팩 + Hy-MT3 다국어 번역을 지원합니다.
+
+## 주요 기능
+
+### 플레이어 & OSC
+- **`ModernZ` 자동 숨김 OSC** (`v0.3.3`, LGPL-2.1) 자동 설치 및 독립 설정(`runtime/mpv-config/`) — 마우스 이동 시 모던 컨트롤 바가 나타났다가 1.5초 후 부드럽게 사라집니다.
+- **기존 자막 자동 감지·미리보기·페어 저장**:
+  - 영상 열기(`[영상 열기]`) 시 같은 폴더의 `<영상명>.srt` / `<영상명>.<언어>.srt`를 즉시 **자막 미리보기**로 표시합니다.
+  - 기존 `.srt`가 있으면 TinyASR과 번역 서버를 띄우지 않고 즉시 재생하며, `.<언어>.srt`만 있으면 번역 서버만 기동해 바로 번역합니다 (`기존 자막 사용` 토글 지원).
+  - 번역 포함 저장 시 **`<영상명>.srt`** + 원문 **`<영상명>.<언어>.srt`** 페어 저장을 지원합니다 (원문 전용은 `<영상명>.<언어>.srt`).
+- **원문 + 번역 동시 표시(Bilingual)**, **자막 크기 슬라이더(`20..=60`)**, **말투 전환(`존댓말` / `반말` / `완전 반말`)**, **`MM:SS` 버퍼 표시**.
+
+### 외부 LLM API 지원 (OpenAI 호환)
+- GUI `번역` 드롭다운에서 **`외부 API (OpenAI 호환)`** 선택 시 별도 `llama-server` / Ollama / LM Studio / 원격 API에 연결할 수 있습니다.
+- `API URL` (`/v1` 자동 정규화), `모델명` (비워두면 자동 감지), 마스킹된 `API Key` (`보기`/`숨김`, 미입력 시 `SNAPSUB_API_KEY` 환경 변수 사용), **`연결 테스트`**(`/v1/models` → `/health`)를 지원합니다.
+
+### 자막 검색 · 편집 · 프로필 연동
+- **검색 & 필터 칩**: 원문·번역 통합 검색 + `전체` / `미번역` / `편집됨` 필터.
+- **안전한 인라인 편집**: 일시 정지/정지 상태에서 1클릭 **`편집`** 버튼 또는 더블클릭으로 원문·번역을 수정합니다.
+- **같은 자막 일괄 수정 확인**: 수정 전 원문·번역문과 동일한 다른 자막이 있으면 시점 미리보기와 함께 `모두 함께 저장` / `이 자막만 저장`을 선택할 수 있습니다.
+- **온디맨드 `원문으로 재번역`**: 기존 `.srt`를 불러온 상태에서도 필요할 때만 번역 서버를 자동 기동해 재번역하며, 편집 창을 닫지 않고 `번역` 입력칸만 갱신합니다.
+- **짧은 구절 `+ 규칙 등록`**: 편집 창에서 드래그한 구절이나 수정된 변경 구절만 자동 추출해 현재 프로필의 **용어집(`terms`)** 또는 **오인식 교정(`corrections`)**에 바로 추가합니다.
+- **미저장 편집 보호**: 미저장 수정 건수 표시 + 원클릭 `바로 저장`, 창 닫기/새 영상 열기/재생 시작 시 확인 창 표시.
+
+### 프로필 & 용어집 (`Kotoba-Whisper-CLI` 호환)
+- 로컬 저장 경로: `config/translation-profiles.json` (개인 데이터 보호를 위해 `.gitignore`로 제외, 최초 실행 시 기본 프로필 자동 생성).
+- 기존 `Kotoba-Whisper-CLI`의 `translation-profiles.json` 파일을 그대로 복사하거나 GUI **[프로필 & 용어집] → [가져오기]**로 즉시 불러올 수 있습니다 (`profiles` 배열/맵, UTF-8 BOM, `instruction` / `terms` / `corrections` / `subtitle_filters` 스키마 호환).
+
+## 지원 환경
+- **Windows 11 (x86_64 + NVIDIA CUDA)** — 우선 지원
+- **macOS (Apple Silicon + Metal)** — 크로스플랫폼 구조 준비 완료 (`scripts/setup-macos.sh`)
+
+## 빠른 시작 (Windows 11)
+
+### 1. GUI로 실행 (권장)
+`target\release\SnapSubPlayer.exe`를 실행하거나 영상 파일을 `.exe` 위로 끌어다 놓습니다.
+- 런타임/모델이 없으면 상단 **[자동 설치 / 다운로드]** 버튼으로 `mpv`, `ModernZ OSC`, `llama-server (CUDA 12.4)`, `Silero VAD`, `tinylid`, `TinyASR`, `Hy-MT3`를 원클릭 설치합니다.
+- `ffmpeg`가 없는 환경에서는 `winget install Gyan.FFmpeg`로 설치하거나 `runtime/ffmpeg/`에 배치하세요.
+
+### 2. CLI로 실행
+```powershell
+# 최초 1회 런타임 및 모델 다운로드
+.\target\release\snapsub.exe setup --lang ja --model 7b
+
+# 영상 재생 + 실시간 번역 자막 (원문 병기 / 자막 크기 / 프로필 지정)
+.\target\release\snapsub.exe play "D:\Videos\sample.mp4" --lang auto --target ko --style polite --profile AV --bilingual --font-size 36
+
+# 백그라운드 빈 구간 채우기 끄기 / 기존 자막 무시하고 새로 추출
+.\target\release\snapsub.exe play "D:\Videos\sample.mp4" --no-backfill --no-existing-srt
+
+# 외부 OpenAI 호환 API 사용 (API 키는 --api-key 또는 SNAPSUB_API_KEY 환경 변수)
+.\target\release\snapsub.exe play "D:\Videos\sample.mp4" --api-url "http://127.0.0.1:8080" --model "my-model" --api-key "sk-..."
+
+# 시청한 자막을 SRT로 저장하며 재생 (번역 시 .srt + .<lang>.srt 페어 저장)
+.\target\release\snapsub.exe play "D:\Videos\sample.mp4" --save-srt "D:\Videos\sample.srt"
+
+# 헤드리스 추출·번역 테스트 (mpv 창 없음)
+.\target\release\snapsub.exe transcribe "D:\Videos\sample.mp4" --lang auto --target ko --model 7b
+
+# 지원 언어 및 로컬 캐시 확인
+.\target\release\snapsub.exe models
+```
+
+### 3. `mpv` 재생 중 단축키
+| 단축키 | 동작 |
+| --- | --- |
+| `Alt+B` | 원문 + 번역 동시 표시(Bilingual) ON/OFF |
+| `Alt+S` | 번역 말투 전환 (`존댓말` → `반말` → `완전 반말`) |
+| `Alt+=` / `Alt+-` | 자막 크기 크게 / 작게 (`20..=60`) |
+| `Alt+E` | 현재까지 추출·번역된 자막을 `.srt`(원문 포함 시 `.<lang>.srt` 함께)로 저장 |
+
+## 빌드 & 테스트
+
+Rust toolchain (`stable-x86_64-pc-windows-msvc`) 및 MSVC Build Tools가 필요합니다.
+
+```powershell
+cargo test
+cargo build --release
+```
+
+산출물:
+- `target\release\SnapSubPlayer.exe` (네이티브 GUI)
+- `target\release\snapsub.exe` (CLI)
+
+## 라이선스
+
+GNU General Public License v3.0 or later ([LICENSE](LICENSE)). 제3자 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 참고하세요.

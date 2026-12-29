@@ -1,0 +1,9 @@
+/target
+/runtime
+/models
+/dist
+/settings.json
+/config/translation-profiles.json
+*.srt
+*.log
+*.part

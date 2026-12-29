@@ -1,0 +1,38 @@
+[package]
+name = "snapsub-player"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Real-time lookahead ASR & embedded LLM translation subtitle player powered by TinyASR, llama.cpp, and mpv."
+
+[lib]
+name = "snapsub_player"
+path = "src/lib.rs"
+
+[[bin]]
+name = "snapsub"
+path = "src/main.rs"
+
+[[bin]]
+name = "SnapSubPlayer"
+path = "src/bin/snapsub_gui.rs"
+
+[dependencies]
+tinyasr = { git = "https://github.com/dkaraush/tinyasr.git", branch = "main" }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "net", "sync", "time", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+directories = "6"
+futures-util = "0.3"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+rfd = "0.15"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
