@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        shell: pwsh
+        run: cargo test --locked
+
+  test-macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify architecture and shell scripts
+        run: |
+          uname -m
+          bash -n scripts/package-macos.sh scripts/setup-macos.sh
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build release binaries
+        run: cargo build --release --locked
+
+      - name: Verify macOS app packaging
+        run: |
+          bash ./scripts/package-macos.sh --skip-build
+          ls -la dist
+          test -f dist/SnapSubPlayer-*-macos-arm64.zip
+          test -f dist/SnapSubPlayer-*-macos-arm64.zip.sha256

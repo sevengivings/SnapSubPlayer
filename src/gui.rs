@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, RichText, Stroke};
 use tokio::sync::{mpsc, watch};
 
 use crate::config::{
-    AppPaths, KoreanStyle, UserSettings, detect_nvidia_vram_mib, resolve_model_preset,
+    AppPaths, KoreanStyle, UserSettings, detect_hardware_memory_label, resolve_model_preset,
 };
 use crate::downloader::{ProgressCallback, ensure_all_setup};
 use crate::engine::{EngineCommand, EngineSnapshot, SessionOptions, run_play_with_control};
@@ -203,7 +203,8 @@ fn configure_cjk_fonts(ctx: &egui::Context) {
     } else if cfg!(target_os = "macos") {
         &[
             ("applesdgothic", "/System/Library/Fonts/AppleSDGothicNeo.ttc"),
-            ("hiragino", "/System/Library/Fonts/Hiragino Sans GB.ttc"),
+            ("hiragino_jp", "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"),
+            ("hiragino_gb", "/System/Library/Fonts/Hiragino Sans GB.ttc"),
         ]
     } else {
         &[("noto_cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")]
@@ -265,7 +266,7 @@ struct SnapSubApp {
     play_task: Option<tokio::task::JoinHandle<()>>,
     last_error: Option<String>,
     setup_state: Arc<Mutex<SetupProgress>>,
-    vram_mib: Option<u64>,
+    hw_mem_label: Option<String>,
     auto_started: bool,
     last_active_id: Option<u64>,
     editing_id: Option<u64>,
@@ -299,7 +300,7 @@ impl SnapSubApp {
         profiles: Vec<TranslationProfile>,
         initial_media: Option<PathBuf>,
     ) -> Self {
-        let vram_mib = detect_nvidia_vram_mib();
+        let hw_mem_label = detect_hardware_memory_label();
         let selected_profile_idx = profiles
             .iter()
             .position(|p| p.name == settings.profile_name)
@@ -330,7 +331,7 @@ impl SnapSubApp {
             play_task: None,
             last_error: None,
             setup_state: Arc::new(Mutex::new(SetupProgress::default())),
-            vram_mib,
+            hw_mem_label,
             auto_started: false,
             last_active_id: None,
             editing_id: None,
@@ -963,9 +964,9 @@ impl SnapSubApp {
                     nav_tab(ui, &mut self.active_tab, AppTab::Profiles, "📚 프로필 & 용어집");
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(vram) = self.vram_mib {
+                        if let Some(label) = &self.hw_mem_label {
                             ui.label(
-                                RichText::new(format!("VRAM {vram} MiB"))
+                                RichText::new(label)
                                     .small()
                                     .color(TEXT_MUTED),
                             );

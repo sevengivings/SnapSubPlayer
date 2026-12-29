@@ -50,6 +50,17 @@ pub struct MpvController {
     child: Child,
     writer: Mutex<WriteHalf<IpcStream>>,
     next_req_id: AtomicU64,
+    #[allow(dead_code)]
+    ipc_addr: String,
+}
+
+impl Drop for MpvController {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&self.ipc_addr);
+        }
+    }
 }
 
 impl MpvController {
@@ -97,7 +108,14 @@ impl MpvController {
             .spawn()
             .with_context(|| format!("failed to spawn mpv at {}", mpv_path.display()))?;
 
-        let stream = connect_ipc_with_retry(&ipc_addr, &mut child).await?;
+        let stream = match connect_ipc_with_retry(&ipc_addr, &mut child).await {
+            Ok(s) => s,
+            Err(err) => {
+                #[cfg(unix)]
+                let _ = std::fs::remove_file(&ipc_addr);
+                return Err(err);
+            }
+        };
         let (reader_half, writer_half) = tokio::io::split(stream);
         let (tx, rx) = mpsc::unbounded_channel();
 
@@ -117,6 +135,7 @@ impl MpvController {
             child,
             writer: Mutex::new(writer_half),
             next_req_id: AtomicU64::new(10),
+            ipc_addr,
         };
         controller.send_raw(&json!({ "command": ["observe_property", 1, "time-pos"], "request_id": 1 })).await?;
         controller.send_raw(&json!({ "command": ["observe_property", 2, "pause"], "request_id": 2 })).await?;

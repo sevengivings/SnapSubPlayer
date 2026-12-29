@@ -270,6 +270,14 @@ fn default_home() -> PathBuf {
         if dir.join(".portable").exists() || dir.join("runtime").exists() || dir.join("models").exists() {
             return dir.to_path_buf();
         }
+        // macOS .app bundle: check next to SnapSubPlayer.app for .portable / runtime / models.
+        if let Some(bundle_parent) = resolve_app_bundle_parent(dir)
+            && (bundle_parent.join(".portable").exists()
+                || bundle_parent.join("runtime").exists()
+                || bundle_parent.join("models").exists())
+        {
+            return bundle_parent;
+        }
         // Check repo/workspace root when running from target/release or target/debug.
         if let Some(target_dir) = dir.parent()
             && target_dir.file_name().is_some_and(|n| n == "target")
@@ -321,12 +329,43 @@ fn find_recursive(root: &Path, filename: &str, max_depth: usize) -> Option<PathB
     None
 }
 
+fn resolve_app_bundle_parent(exe_dir: &Path) -> Option<PathBuf> {
+    if exe_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("MacOS"))
+        && let Some(contents) = exe_dir.parent()
+        && contents
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("Contents"))
+        && let Some(app_dir) = contents.parent()
+        && app_dir
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+    {
+        return app_dir.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
 fn find_in_path(exe_name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(exe_name);
-        if candidate.is_file() {
-            return Some(candidate);
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+            let candidate = Path::new(dir).join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -377,8 +416,20 @@ pub fn detect_nvidia_vram_mib() -> Option<u64> {
         .ok()
 }
 
+pub fn detect_hardware_memory_label() -> Option<String> {
+    if let Some(vram) = detect_nvidia_vram_mib() {
+        return Some(format!("VRAM {vram} MiB"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(ram_mib) = detect_macos_ram_mib() {
+        let gib = (ram_mib as f64 / 1024.0).round() as u64;
+        return Some(format!("RAM {gib} GiB · Metal"));
+    }
+    None
+}
+
 #[cfg(target_os = "macos")]
-fn detect_macos_ram_mib() -> Option<u64> {
+pub fn detect_macos_ram_mib() -> Option<u64> {
     let output = Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()?;
     if !output.status.success() {
         return None;
@@ -448,5 +499,17 @@ mod tests {
         let found = paths.find_ffmpeg();
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(found, Some(expected));
+    }
+
+    #[test]
+    fn resolves_macos_app_bundle_parent_directory() {
+        let bundle_macos = Path::new("/Applications/Tools/SnapSubPlayer.app/Contents/MacOS");
+        assert_eq!(
+            resolve_app_bundle_parent(bundle_macos),
+            Some(PathBuf::from("/Applications/Tools"))
+        );
+
+        let normal_dir = Path::new("/opt/SnapSubPlayer/bin");
+        assert_eq!(resolve_app_bundle_parent(normal_dir), None);
     }
 }

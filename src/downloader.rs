@@ -261,7 +261,7 @@ pub async fn ensure_all_setup(
     progress: Option<ProgressCallback>,
 ) -> Result<()> {
     let p_ref = progress.as_ref();
-    ensure_windows_runtimes_with_progress(paths, p_ref).await?;
+    ensure_platform_runtimes_with_progress(paths, p_ref).await?;
     ensure_modernz_osc_with_progress(paths, p_ref).await?;
 
     ensure_silero_vad_with_progress(paths, p_ref).await?;
@@ -314,6 +314,41 @@ fn select_ffmpeg_assets(assets: &[GhAsset]) -> (Option<&GhAsset>, Option<&GhAsse
         .iter()
         .find(|a| a.name.contains("essentials_build") && a.name.ends_with(".zip"));
     (asset_7z, asset_zip)
+}
+
+#[allow(dead_code)]
+fn select_llama_macos_asset<'a>(
+    releases: &'a [GhRelease],
+    arch: &str,
+) -> Option<(&'a GhRelease, &'a GhAsset)> {
+    let needle = format!("bin-macos-{arch}");
+    for rel in releases {
+        if let Some(asset) = rel.assets.iter().find(|a| {
+            a.name.contains(&needle) && (a.name.ends_with(".tar.gz") || a.name.ends_with(".zip"))
+        }) {
+            return Some((rel, asset));
+        }
+    }
+    None
+}
+
+async fn ensure_platform_runtimes_with_progress(
+    paths: &AppPaths,
+    progress: Option<&ProgressCallback>,
+) -> Result<()> {
+    #[cfg(windows)]
+    {
+        ensure_windows_runtimes_with_progress(paths, progress).await
+    }
+    #[cfg(target_os = "macos")]
+    {
+        ensure_macos_runtimes_with_progress(paths, progress).await
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (paths, progress);
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -486,6 +521,103 @@ pub async fn ensure_windows_runtimes_with_progress(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub async fn ensure_macos_runtimes_with_progress(
+    paths: &AppPaths,
+    progress: Option<&ProgressCallback>,
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let client = http_client()?;
+
+    // 1. llama.cpp macOS (Metal) prebuilt binary
+    if paths.find_llama_server().is_none() {
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+        println!("Resolving latest llama.cpp macOS {arch} (Metal) release...");
+        if let Some(cb) = progress {
+            cb(&format!("llama.cpp macOS ({arch} Metal) 릴리스 확인 중..."), 0.0);
+        }
+        let releases: Vec<GhRelease> = client
+            .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10")
+            .send()
+            .await
+            .context("failed to query llama.cpp releases")?
+            .error_for_status()
+            .context("GitHub API error for llama.cpp releases")?
+            .json()
+            .await
+            .context("failed to parse llama.cpp releases JSON")?;
+
+        let (rel, asset) = select_llama_macos_asset(&releases, arch)
+            .with_context(|| format!("could not find llama.cpp bin-macos-{arch} asset in recent releases"))?;
+        println!("Selected llama.cpp release: {} ({})", rel.tag_name, asset.name);
+
+        let llama_dir = paths.runtime_dir.join("llama");
+        std::fs::create_dir_all(&llama_dir)?;
+        let archive = llama_dir.join(&asset.name);
+        download_file_atomic_with_progress(&asset.browser_download_url, &archive, &asset.name, progress).await?;
+        extract_archive(&archive, &llama_dir)?;
+        let _ = std::fs::remove_file(&archive);
+
+        let resolved = paths
+            .find_llama_server()
+            .context("llama-server not found after extracting llama.cpp archive")?;
+        if let Ok(meta) = std::fs::metadata(&resolved) {
+            let mut perms = meta.permissions();
+            perms.set_mode(perms.mode() | 0o111);
+            let _ = std::fs::set_permissions(&resolved, perms);
+        }
+        println!("llama-server installed: {}", resolved.display());
+    } else {
+        println!("llama-server already available: {}", paths.find_llama_server().unwrap().display());
+    }
+
+    // 2. mpv / ffmpeg via Homebrew when available
+    let mut missing: Vec<&str> = Vec::new();
+    if paths.find_mpv().is_none() {
+        missing.push("mpv");
+    }
+    if paths.find_ffmpeg().is_none() {
+        missing.push("ffmpeg");
+    }
+    if !missing.is_empty() {
+        let joined = missing.join(" ");
+        let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+            .or_else(|| {
+                std::env::var_os("PATH").and_then(|pv| {
+                    std::env::split_paths(&pv)
+                        .map(|d| d.join("brew"))
+                        .find(|p| p.is_file())
+                })
+            });
+
+        if let Some(brew_path) = brew {
+            println!("Installing {joined} via Homebrew ({})...", brew_path.display());
+            if let Some(cb) = progress {
+                cb(&format!("Homebrew로 {joined} 설치 중..."), 0.0);
+            }
+            let status = std::process::Command::new(&brew_path)
+                .arg("install")
+                .args(&missing)
+                .status()
+                .with_context(|| format!("failed to invoke brew at {}", brew_path.display()))?;
+            if !status.success() || paths.find_mpv().is_none() || paths.find_ffmpeg().is_none() {
+                bail!("Homebrew 설치에 실패했습니다. 터미널에서 'brew install {joined}' 실행 후 다시 시도해 주세요.");
+            }
+        } else {
+            bail!("macOS에서 {joined}가 필요합니다. Homebrew 설치 후 'brew install {joined}'를 실행하고 다시 시도해 주세요.");
+        }
+    } else {
+        println!("mpv already available: {}", paths.find_mpv().unwrap().display());
+        println!("ffmpeg already available: {}", paths.find_ffmpeg().unwrap().display());
+    }
+
+    Ok(())
+}
+
 #[cfg(not(windows))]
 pub async fn ensure_windows_runtimes(_paths: &AppPaths) -> Result<()> {
     Ok(())
@@ -548,5 +680,27 @@ mod tests {
         let (a7z, azip) = select_ffmpeg_assets(&zip_only);
         assert!(a7z.is_none());
         assert_eq!(azip.map(|a| a.name.as_str()), Some("ffmpeg-9.1-essentials_build.zip"));
+    }
+
+    #[test]
+    fn select_llama_macos_asset_matches_arm64_and_x64() {
+        let releases = vec![
+            GhRelease {
+                tag_name: "b13792".to_string(),
+                assets: vec![
+                    mk_asset("llama-b13792-bin-win-cuda-12.4-x64.zip"),
+                    mk_asset("llama-b13792-bin-macos-arm64.tar.gz"),
+                    mk_asset("llama-b13792-bin-macos-x64.tar.gz"),
+                ],
+            },
+        ];
+        let (rel, arm) = select_llama_macos_asset(&releases, "arm64").unwrap();
+        assert_eq!(rel.tag_name, "b13792");
+        assert_eq!(arm.name, "llama-b13792-bin-macos-arm64.tar.gz");
+
+        let (_, x64) = select_llama_macos_asset(&releases, "x64").unwrap();
+        assert_eq!(x64.name, "llama-b13792-bin-macos-x64.tar.gz");
+
+        assert!(select_llama_macos_asset(&releases, "riscv64").is_none());
     }
 }

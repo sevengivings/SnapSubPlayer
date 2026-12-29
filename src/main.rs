@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 
 use snapsub_player::config::{
     AppPaths, KoreanStyle, MODEL_PRESET_1_8B, MODEL_PRESET_7B, MODEL_PRESET_30B,
-    detect_nvidia_vram_mib,
+    detect_hardware_memory_label,
 };
 use snapsub_player::downloader::ensure_all_setup;
 use snapsub_player::engine::{SessionOptions, run_play, run_transcribe};
@@ -86,7 +86,7 @@ enum Commands {
         #[arg(long, hide = true)]
         headless_exit_on_eof: bool,
     },
-    /// Download runtimes (ffmpeg, mpv, llama-server CUDA on Windows) and models
+    /// Download runtimes (ffmpeg, mpv, llama-server) and models
     Setup {
         #[arg(long, default_value = "ja")]
         lang: String,
@@ -310,8 +310,8 @@ fn parse_context(raw: Option<&str>) -> Vec<String> {
 
 fn show_models(paths: &AppPaths) {
     println!("Home: {}", paths.home.display());
-    if let Some(vram) = detect_nvidia_vram_mib() {
-        println!("Detected NVIDIA GPU VRAM: {vram} MiB");
+    if let Some(mem) = detect_hardware_memory_label() {
+        println!("Hardware memory: {mem}");
     }
     println!(
         "ffmpeg: {}",

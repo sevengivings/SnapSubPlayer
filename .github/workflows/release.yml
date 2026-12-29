@@ -1,4 +1,4 @@
-name: Release Windows
+name: Release
 
 on:
   push:
@@ -58,12 +58,65 @@ jobs:
             dist/SnapSubPlayer-*-win-x64.zip.sha256
           if-no-files-found: error
 
+  build-macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build release binaries
+        run: cargo build --release --locked
+
+      - name: Package macOS ZIP
+        env:
+          PORTABLE: ${{ inputs.portable }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          args=(--skip-build --arch arm64)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            args+=(--version "$GITHUB_REF_NAME")
+          fi
+          if [[ "$PORTABLE" == "true" ]]; then
+            args+=(--portable)
+          fi
+          bash ./scripts/package-macos.sh "${args[@]}"
+          ls -la dist
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: SnapSubPlayer-macos-arm64
+          path: |
+            dist/SnapSubPlayer-*-macos-arm64.zip
+            dist/SnapSubPlayer-*-macos-arm64.zip.sha256
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-windows, build-macos-arm64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List downloaded assets
+        run: ls -la dist
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
           files: |
-            dist/SnapSubPlayer-*-win-x64.zip
-            dist/SnapSubPlayer-*-win-x64.zip.sha256
+            dist/*.zip
+            dist/*.sha256
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

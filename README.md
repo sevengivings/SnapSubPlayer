@@ -35,8 +35,20 @@
 - 기존 `Kotoba-Whisper-CLI`의 `translation-profiles.json` 파일을 그대로 복사하거나 GUI **[프로필 & 용어집] → [가져오기]**로 즉시 불러올 수 있습니다 (`profiles` 배열/맵, UTF-8 BOM, `instruction` / `terms` / `corrections` / `subtitle_filters` 스키마 호환).
 
 ## 지원 환경
-- **Windows 11 (x86_64 + NVIDIA CUDA)** — 우선 지원
-- **macOS (Apple Silicon + Metal)** — 크로스플랫폼 구조 준비 완료 (`scripts/setup-macos.sh`)
+- **Windows 11 (x86_64 + NVIDIA CUDA)** — 지원
+- **macOS (Apple Silicon arm64 + Metal)** — 지원 (`macOS 13.0+`)
+
+## 빠른 시작 (macOS Apple Silicon)
+1. 릴리스에서 `SnapSubPlayer-v<버전>-macos-arm64.zip`을 받아 압축을 풉니다.
+2. 최초 실행 시 macOS 보안 경고(Gatekeeper)가 뜨면 터미널에서 한 번 해제합니다:
+   ```bash
+   xattr -cr SnapSubPlayer.app
+   ```
+3. `SnapSubPlayer.app`을 실행하고 상단 **[자동 설치 / 다운로드]** 버튼을 누릅니다.
+   - `llama-server (arm64 Metal)`, `ModernZ OSC`, `Silero VAD`, `tinylid`, `TinyASR`, `Hy-MT3`가 자동 설치됩니다.
+   - `mpv` / `ffmpeg`는 Homebrew가 설치되어 있으면 자동으로 `brew install mpv ffmpeg`를 실행하고, Homebrew가 없다면 설치 안내 메시지를 표시합니다.
+4. **데이터 저장 위치**: 기본값은 `~/Library/Application Support/SnapSubPlayer`. `SnapSubPlayer.app` 옆에 `.portable` 파일이나 `runtime/` · `models/` 폴더를 두면 포터블 모드로 동작합니다 (`SNAPSUB_HOME` 환경 변수로 직접 지정 가능).
+5. **CLI 사용**: `SnapSubPlayer.app/Contents/MacOS/snapsub` 또는 소스 빌드 시 `./scripts/setup-macos.sh`로 실행합니다.
 
 ## 빠른 시작 (Windows 11)
 
@@ -92,19 +104,27 @@ cargo build --release
 
 ## 패키징 & 릴리스
 
-### 로컬 Windows ZIP 패키징
+### 로컬 패키징
 ```powershell
+# Windows x64
 .\scripts\package-windows.ps1
 # 포터블 마커(.portable) 포함
 .\scripts\package-windows.ps1 -Portable
 ```
-`dist\SnapSubPlayer-v<버전>-win-x64.zip`과 `.sha256` 체크섬 파일이 생성됩니다. 개인 설정(`settings.json`), 용어집(`config/`), `runtime/`, `models/`, `*.srt`는 포함되지 않습니다.
+```bash
+# macOS Apple Silicon (arm64)
+./scripts/package-macos.sh
+# 포터블 마커(.portable) 포함
+./scripts/package-macos.sh --portable
+```
+`dist\SnapSubPlayer-v<버전>-win-x64.zip` / `dist/SnapSubPlayer-v<버전>-macos-arm64.zip`과 `.sha256` 체크섬 파일이 생성됩니다. 개인 설정(`settings.json`), 용어집(`config/`), `runtime/`, `models/`, `*.srt`는 포함되지 않습니다.
 
-### GitHub Actions 자동 릴리스
-`v*` 태그를 푸시하면 [release-windows.yml](.github/workflows/release-windows.yml) 워크플로가 테스트·릴리스 빌드·ZIP 패키징 후 GitHub Release에 자동 업로드합니다. 수동 실행(`workflow_dispatch`)도 지원합니다.
+### GitHub Actions 자동 검증 & 릴리스
+- **CI** ([ci.yml](.github/workflows/ci.yml)): `main` 푸시 및 PR마다 `windows-latest` 테스트와 `macos-15` (Apple Silicon) 테스트·릴리스 빌드·`.app` 패키징을 자동 검증합니다.
+- **Release** ([release.yml](.github/workflows/release.yml)): `v*` 태그를 푸시하면 Windows x64 + macOS arm64 ZIP 및 `.sha256`을 병렬 빌드해 GitHub Release에 자동 업로드합니다. 수동 실행(`workflow_dispatch`)도 지원합니다.
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 ## 라이선스
