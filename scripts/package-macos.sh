@@ -171,7 +171,6 @@ if command -v ditto >/dev/null 2>&1; then
 else
   (cd "$OUT_ROOT" && zip -r -y "$ZIP_PATH" "$BUNDLE_NAME" >/dev/null)
 fi
-rm -rf "$STAGE_DIR"
 
 if command -v shasum >/dev/null 2>&1; then
   HASH="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
@@ -183,10 +182,56 @@ else
 fi
 printf "%s  %s.zip\n" "$HASH" "$BUNDLE_NAME" > "$SHA_PATH"
 
+DMG_PATH=""
+DMG_SHA_PATH=""
+DMG_HASH=""
+if command -v hdiutil >/dev/null 2>&1; then
+  DMG_PATH="$OUT_ROOT/${BUNDLE_NAME}.dmg"
+  DMG_SHA_PATH="${DMG_PATH}.sha256"
+  DMG_STAGE_DIR="$OUT_ROOT/${BUNDLE_NAME}-dmg"
+  rm -rf "$DMG_PATH" "$DMG_SHA_PATH" "$DMG_STAGE_DIR"
+  cp -R "$STAGE_DIR" "$DMG_STAGE_DIR"
+  ln -s /Applications "$DMG_STAGE_DIR/Applications"
+
+  echo "Creating disk image $DMG_PATH..."
+  hdiutil_ok=0
+  for attempt in 1 2 3; do
+    rm -f "$DMG_PATH"
+    if hdiutil create \
+      -volname "SnapSubPlayer v${VERSION}" \
+      -srcfolder "$DMG_STAGE_DIR" \
+      -ov \
+      -format UDZO \
+      -imagekey zlib-level=9 \
+      "$DMG_PATH"; then
+      hdiutil_ok=1
+      break
+    fi
+    echo "hdiutil create failed (attempt ${attempt}/3); retrying in 3s..." >&2
+    sleep 3
+  done
+  rm -rf "$DMG_STAGE_DIR"
+  if [[ "$hdiutil_ok" -ne 1 ]]; then
+    echo "hdiutil create failed after 3 attempts." >&2
+    exit 1
+  fi
+
+  DMG_HASH="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
+  printf "%s  %s.dmg\n" "$DMG_HASH" "$BUNDLE_NAME" > "$DMG_SHA_PATH"
+fi
+
+rm -rf "$STAGE_DIR"
+
 SIZE_HUMAN="$(du -h "$ZIP_PATH" | awk '{print $1}')"
 echo ""
 echo "Package created successfully:"
 echo "  Archive : $ZIP_PATH ($SIZE_HUMAN)"
 echo "  SHA-256 : $HASH"
 echo "  Checksum: $SHA_PATH"
+if [[ -n "$DMG_PATH" ]]; then
+  DMG_SIZE_HUMAN="$(du -h "$DMG_PATH" | awk '{print $1}')"
+  echo "  DMG     : $DMG_PATH ($DMG_SIZE_HUMAN)"
+  echo "  DMG SHA : $DMG_HASH"
+  echo "  DMG Sum : $DMG_SHA_PATH"
+fi
 echo "  Portable: $([[ "$PORTABLE" -eq 1 ]] && echo "True" || echo "False")"

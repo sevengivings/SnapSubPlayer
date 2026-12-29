@@ -1,6 +1,6 @@
 [package]
 name = "snapsub-player"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Real-time lookahead ASR & embedded LLM translation subtitle player powered by TinyASR, llama.cpp, and mpv."

@@ -44,5 +44,7 @@ jobs:
         run: |
           bash ./scripts/package-macos.sh --skip-build
           ls -la dist
+          test -f dist/SnapSubPlayer-*-macos-arm64.dmg
+          test -f dist/SnapSubPlayer-*-macos-arm64.dmg.sha256
           test -f dist/SnapSubPlayer-*-macos-arm64.zip
           test -f dist/SnapSubPlayer-*-macos-arm64.zip.sha256

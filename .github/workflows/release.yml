@@ -94,6 +94,8 @@ jobs:
         with:
           name: SnapSubPlayer-macos-arm64
           path: |
+            dist/SnapSubPlayer-*-macos-arm64.dmg
+            dist/SnapSubPlayer-*-macos-arm64.dmg.sha256
             dist/SnapSubPlayer-*-macos-arm64.zip
             dist/SnapSubPlayer-*-macos-arm64.zip.sha256
           if-no-files-found: error
@@ -117,6 +119,7 @@ jobs:
         with:
           files: |
             dist/*.zip
+            dist/*.dmg
             dist/*.sha256
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
