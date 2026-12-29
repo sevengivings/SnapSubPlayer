@@ -30,6 +30,12 @@ try {
     if ([string]::IsNullOrWhiteSpace($Version)) {
         throw "Resolved package version is empty."
     }
+    if ($Version.StartsWith('-')) {
+        throw "Invalid version '$Version' (looks like a switch parameter; use hashtable splatting for named args)."
+    }
+    if ($OutputDir.Trim().StartsWith('-')) {
+        throw "Invalid OutputDir '$OutputDir' (looks like a switch parameter)."
+    }
 
     if (-not $SkipBuild) {
         $running = Get-Process -Name "SnapSubPlayer" -ErrorAction SilentlyContinue

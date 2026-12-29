@@ -18,7 +18,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -39,17 +39,18 @@ jobs:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
-          $argsList = @('-SkipBuild')
+          $params = @{ SkipBuild = $true }
           if ($env:GITHUB_REF.StartsWith('refs/tags/v')) {
-            $argsList += @('-Version', $env:GITHUB_REF_NAME)
+            $params['Version'] = $env:GITHUB_REF_NAME
           }
           if ($env:PORTABLE -eq 'true') {
-            $argsList += '-Portable'
+            $params['Portable'] = $true
           }
-          & ./scripts/package-windows.ps1 @argsList
+          & ./scripts/package-windows.ps1 @params
+          Get-ChildItem -Path dist
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SnapSubPlayer-win-x64
           path: |
@@ -59,7 +60,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/SnapSubPlayer-*-win-x64.zip
