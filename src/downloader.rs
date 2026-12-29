@@ -41,6 +41,7 @@ seekbar_height=medium
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent("SnapSubPlayer/0.1")
+        .connect_timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
         .context("failed to construct HTTP client")
@@ -66,59 +67,93 @@ pub async fn download_file_atomic_with_progress(
         dest.extension().and_then(|e| e.to_str()).unwrap_or("bin")
     ));
 
+    const MAX_ATTEMPTS: usize = 3;
     let client = http_client()?;
     println!("Downloading {label}...");
     if let Some(cb) = progress {
         cb(&format!("{label} 다운로드 시작..."), 0.0);
     }
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .with_context(|| format!("failed to request {url}"))?;
-    if !resp.status().is_success() {
-        bail!("download failed ({}) for {url}", resp.status());
-    }
 
-    let total = resp.content_length();
-    let mut file = std::fs::File::create(&part_path)
-        .with_context(|| format!("failed to create temp file {}", part_path.display()))?;
-    let mut stream = resp.bytes_stream();
-    let mut downloaded: u64 = 0;
-    let mut last_print = Instant::now();
+    let mut last_err: Option<anyhow::Error> = None;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let _ = std::fs::remove_file(&part_path);
+        let attempt_res: Result<()> = async {
+            let resp = client
+                .get(url)
+                .send()
+                .await
+                .with_context(|| format!("failed to request {url}"))?;
+            if !resp.status().is_success() {
+                bail!("download failed ({}) for {url}", resp.status());
+            }
 
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.with_context(|| format!("error reading stream for {url}"))?;
-        file.write_all(&bytes)
-            .with_context(|| format!("failed to write {}", part_path.display()))?;
-        downloaded += bytes.len() as u64;
+            let total = resp.content_length();
+            let mut file = std::fs::File::create(&part_path)
+                .with_context(|| format!("failed to create temp file {}", part_path.display()))?;
+            let mut stream = resp.bytes_stream();
+            let mut downloaded: u64 = 0;
+            let mut last_print = Instant::now();
 
-        if last_print.elapsed().as_millis() >= 250 {
-            print_progress(label, downloaded, total);
-            if let Some(cb) = progress {
-                let frac = total.filter(|&t| t > 0).map_or(0.0, |t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
-                let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
-                if let Some(t) = total {
-                    let t_mb = t as f64 / (1024.0 * 1024.0);
-                    cb(&format!("{label}: {dl_mb:.1} / {t_mb:.1} MiB"), frac);
-                } else {
-                    cb(&format!("{label}: {dl_mb:.1} MiB"), 0.0);
+            while let Some(chunk) = stream.next().await {
+                let bytes = chunk.with_context(|| format!("error reading stream for {url}"))?;
+                file.write_all(&bytes)
+                    .with_context(|| format!("failed to write {}", part_path.display()))?;
+                downloaded += bytes.len() as u64;
+
+                if last_print.elapsed().as_millis() >= 250 {
+                    print_progress(label, downloaded, total);
+                    if let Some(cb) = progress {
+                        let frac = total
+                            .filter(|&t| t > 0)
+                            .map_or(0.0, |t| (downloaded as f32 / t as f32).clamp(0.0, 1.0));
+                        let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
+                        if let Some(t) = total {
+                            let t_mb = t as f64 / (1024.0 * 1024.0);
+                            cb(&format!("{label}: {dl_mb:.1} / {t_mb:.1} MiB"), frac);
+                        } else {
+                            cb(&format!("{label}: {dl_mb:.1} MiB"), 0.0);
+                        }
+                    }
+                    last_print = Instant::now();
                 }
             }
-            last_print = Instant::now();
+            file.flush()?;
+            drop(file);
+            print_progress(label, downloaded, total);
+            println!();
+            Ok(())
+        }
+        .await;
+
+        match attempt_res {
+            Ok(()) => {
+                if let Some(cb) = progress {
+                    cb(&format!("{label} 완료"), 1.0);
+                }
+                std::fs::rename(&part_path, dest)
+                    .with_context(|| format!("failed to finalize {}", dest.display()))?;
+                return Ok(());
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&part_path);
+                if attempt < MAX_ATTEMPTS {
+                    eprintln!(
+                        "Download attempt {attempt}/{MAX_ATTEMPTS} failed for {label}: {err:#}; retrying..."
+                    );
+                    if let Some(cb) = progress {
+                        cb(
+                            &format!("{label} 재시도 중 ({}/{MAX_ATTEMPTS})...", attempt + 1),
+                            0.0,
+                        );
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(attempt as u64)).await;
+                }
+                last_err = Some(err);
+            }
         }
     }
-    file.flush()?;
-    drop(file);
-    print_progress(label, downloaded, total);
-    println!();
-    if let Some(cb) = progress {
-        cb(&format!("{label} 완료"), 1.0);
-    }
 
-    std::fs::rename(&part_path, dest)
-        .with_context(|| format!("failed to finalize {}", dest.display()))?;
-    Ok(())
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("download failed for {url}")))
 }
 
 fn print_progress(label: &str, downloaded: u64, total: Option<u64>) {
@@ -262,7 +297,9 @@ pub async fn ensure_all_setup(
 ) -> Result<()> {
     let p_ref = progress.as_ref();
     ensure_platform_runtimes_with_progress(paths, p_ref).await?;
-    ensure_modernz_osc_with_progress(paths, p_ref).await?;
+    if let Err(err) = ensure_modernz_osc_with_progress(paths, p_ref).await {
+        eprintln!("WARNING: ModernZ OSC download failed (falling back to default mpv OSC): {err:#}");
+    }
 
     ensure_silero_vad_with_progress(paths, p_ref).await?;
     ensure_tinylid_with_progress(paths, p_ref).await?;

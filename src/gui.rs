@@ -792,7 +792,7 @@ impl SnapSubApp {
                         st.error = None;
                     }
                     Err(err) => {
-                        st.error = Some(err.to_string());
+                        st.error = Some(format!("{err:#}"));
                         st.label = "설치 실패".to_string();
                     }
                 }
