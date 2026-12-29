@@ -120,7 +120,7 @@ cargo build --release
 `dist\SnapSubPlayer-v<버전>-win-x64.zip` / `dist/SnapSubPlayer-v<버전>-macos-arm64.zip`과 `.sha256` 체크섬 파일이 생성됩니다. 개인 설정(`settings.json`), 용어집(`config/`), `runtime/`, `models/`, `*.srt`는 포함되지 않습니다.
 
 ### GitHub Actions 자동 검증 & 릴리스
-- **CI** ([ci.yml](.github/workflows/ci.yml)): `main` 푸시 및 PR마다 `windows-latest` 테스트와 `macos-15` (Apple Silicon) 테스트·릴리스 빌드·`.app` 패키징을 자동 검증합니다.
+- **CI** ([ci.yml](.github/workflows/ci.yml)): `main` 푸시 및 PR마다 `windows-latest` 테스트와 `macos-latest` (Apple Silicon) 테스트·릴리스 빌드·`.app` 패키징을 자동 검증합니다.
 - **Release** ([release.yml](.github/workflows/release.yml)): `v*` 태그를 푸시하면 Windows x64 + macOS arm64 ZIP 및 `.sha256`을 병렬 빌드해 GitHub Release에 자동 업로드합니다. 수동 실행(`workflow_dispatch`)도 지원합니다.
 ```powershell
 git tag v0.2.0
