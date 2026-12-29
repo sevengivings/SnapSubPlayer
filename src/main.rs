@@ -4,7 +4,8 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use snapsub_player::config::{
-    AppPaths, KoreanStyle, MODEL_PRESET_1_8B, MODEL_PRESET_7B, detect_nvidia_vram_mib,
+    AppPaths, KoreanStyle, MODEL_PRESET_1_8B, MODEL_PRESET_7B, MODEL_PRESET_30B,
+    detect_nvidia_vram_mib,
 };
 use snapsub_player::downloader::ensure_all_setup;
 use snapsub_player::engine::{SessionOptions, run_play, run_transcribe};
@@ -85,7 +86,7 @@ enum Commands {
         #[arg(long, hide = true)]
         headless_exit_on_eof: bool,
     },
-    /// Download runtimes (mpv, llama-server CUDA on Windows) and models
+    /// Download runtimes (ffmpeg, mpv, llama-server CUDA on Windows) and models
     Setup {
         #[arg(long, default_value = "ja")]
         lang: String,
@@ -333,7 +334,7 @@ fn show_models(paths: &AppPaths) {
         if paths.tinylid_path().is_file() { "installed" } else { "missing" }
     );
     println!("\nLLM presets:");
-    for preset in [MODEL_PRESET_1_8B, MODEL_PRESET_7B] {
+    for preset in [MODEL_PRESET_1_8B, MODEL_PRESET_7B, MODEL_PRESET_30B] {
         let state = if paths.llm_model_path(preset).is_file() { "installed" } else { "missing" };
         println!("  {:4} [{state:9}] {} ({})", preset.key, preset.label, preset.approx_size);
     }

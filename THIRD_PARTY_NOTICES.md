@@ -13,6 +13,6 @@ This project integrates or downloads the following third-party software and mode
 | `tencent/Hy-MT3` GGUF models | https://huggingface.co/tencent/Hy-MT3-7B-GGUF | Tencent model license (check repo `LICENSE.txt`) | Downloaded on demand |
 | `mpv` | https://github.com/shinchiro/mpv-winbuild-cmake | GPL-2.0+ / LGPL (build-dependent) | Downloaded on demand by `snapsub setup` |
 | `ModernZ` OSC (`modernz.lua`, `modernz-icons.ttf`) | https://github.com/Samillion/ModernZ | LGPL-2.1 (Fluent System Icons: MIT) | Downloaded on demand into `runtime/mpv-config/` |
-| `ffmpeg` | https://ffmpeg.org/ | LGPL / GPL (build-dependent) | Uses installed `ffmpeg` or `runtime/ffmpeg/` |
+| `ffmpeg` | https://github.com/GyanD/codexffmpeg | GPL-3.0 / LGPL (build-dependent) | Downloaded on demand on Windows into `runtime/ffmpeg/` (or uses installed `ffmpeg`) |
 
 Users are responsible for reviewing the license terms of each model and binary before redistributing bundles.

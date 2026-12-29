@@ -2,7 +2,7 @@
 
 **TinyASR + 내장 `llama.cpp` (`Hy-MT3`) / 외부 API + `mpv` (`ModernZ` OSC) 기반 초경량 실시간 선행(Lookahead) 자막·번역 플레이어**
 
-- 별도 Python / uv / Ollama / CUDA Toolkit 설치 없이 동작합니다 (`ffmpeg`가 PATH 또는 `runtime/ffmpeg/`에 있으면 사용).
+- 별도 Python / uv / Ollama / CUDA Toolkit / `ffmpeg` 설치 없이 동작합니다 (Windows에서 `ffmpeg`도 자동 다운로드되며, 기존 `ffmpeg`가 PATH 또는 `runtime/ffmpeg/`에 있으면 재사용).
 - **CPU 전용 초고속 음성 인식 (`tinyasr`, VRAM 0 MB, 기본 `4s/2s` 슬라이딩 윈도우 + `Silero VAD` + `tinylid`)** + **GPU 전담 번역 (`llama-server` + `Hy-MT3` 7B / 1.8B / 30B-A3B)** 또는 **외부 OpenAI 호환 API**를 지원합니다.
 - **선행 디코딩(Lookahead)** 으로 시청 위치보다 앞서 추출·번역을 완료하고, 건너뛰기(seek) 시에는 `Debounce + Generation 취소 + Pre-roll(-4s) + 2단계 패스트 스타트`로 빠르게 복구합니다.
 - **유휴 시간 백그라운드 빈 구간 자동 채우기 (`전체 자동 채우기`)** + **전체 커버리지 `%` 표시** + **저장 시 빈 구간 마저 채우고 전체 SRT 저장**을 지원해 영상을 건너뛰며 시청해도 온전한 전체 자막을 만들 수 있습니다.
@@ -42,8 +42,8 @@
 
 ### 1. GUI로 실행 (권장)
 `target\release\SnapSubPlayer.exe`를 실행하거나 영상 파일을 `.exe` 위로 끌어다 놓습니다.
-- 런타임/모델이 없으면 상단 **[자동 설치 / 다운로드]** 버튼으로 `mpv`, `ModernZ OSC`, `llama-server (CUDA 12.4)`, `Silero VAD`, `tinylid`, `TinyASR`, `Hy-MT3`를 원클릭 설치합니다.
-- `ffmpeg`가 없는 환경에서는 `winget install Gyan.FFmpeg`로 설치하거나 `runtime/ffmpeg/`에 배치하세요.
+- 런타임/모델이 없으면 상단 **[자동 설치 / 다운로드]** 버튼으로 `ffmpeg`, `mpv`, `ModernZ OSC`, `llama-server (CUDA 12.4)`, `Silero VAD`, `tinylid`, `TinyASR`, `Hy-MT3`를 원클릭 설치합니다.
+- **데이터 저장 위치**: 기본값은 `%LOCALAPPDATA%\SnapSubPlayer` (ZIP 업데이트나 읽기 전용 폴더에서도 안전). 실행 파일 옆에 `.portable` 파일이나 `runtime/` · `models/` 폴더가 있으면 포터블 모드로 해당 폴더에 저장하며, `SNAPSUB_HOME` 환경 변수로 직접 지정할 수도 있습니다.
 
 ### 2. CLI로 실행
 ```powershell
@@ -89,6 +89,23 @@ cargo build --release
 산출물:
 - `target\release\SnapSubPlayer.exe` (네이티브 GUI)
 - `target\release\snapsub.exe` (CLI)
+
+## 패키징 & 릴리스
+
+### 로컬 Windows ZIP 패키징
+```powershell
+.\scripts\package-windows.ps1
+# 포터블 마커(.portable) 포함
+.\scripts\package-windows.ps1 -Portable
+```
+`dist\SnapSubPlayer-v<버전>-win-x64.zip`과 `.sha256` 체크섬 파일이 생성됩니다. 개인 설정(`settings.json`), 용어집(`config/`), `runtime/`, `models/`, `*.srt`는 포함되지 않습니다.
+
+### GitHub Actions 자동 릴리스
+`v*` 태그를 푸시하면 [release-windows.yml](.github/workflows/release-windows.yml) 워크플로가 테스트·릴리스 빌드·ZIP 패키징 후 GitHub Release에 자동 업로드합니다. 수동 실행(`workflow_dispatch`)도 지원합니다.
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
 
 ## 라이선스
 

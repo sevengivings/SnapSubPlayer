@@ -214,7 +214,9 @@ impl AppPaths {
             self.runtime_dir.join("ffmpeg").join("bin").join(exe),
             self.runtime_dir.join("ffmpeg").join(exe),
         ];
-        find_first_existing(&candidates).or_else(|| find_in_path(exe))
+        find_first_existing(&candidates)
+            .or_else(|| find_recursive(&self.runtime_dir.join("ffmpeg"), exe, 3))
+            .or_else(|| find_in_path(exe))
     }
 
     pub fn find_mpv(&self) -> Option<PathBuf> {
@@ -265,7 +267,7 @@ fn default_home() -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        if dir.join("runtime").exists() || dir.join("models").exists() {
+        if dir.join(".portable").exists() || dir.join("runtime").exists() || dir.join("models").exists() {
             return dir.to_path_buf();
         }
         // Check repo/workspace root when running from target/release or target/debug.
@@ -415,5 +417,36 @@ mod tests {
         assert_eq!(legacy.api_url, "http://127.0.0.1:8080");
         assert!(legacy.api_model.is_empty());
         assert!(legacy.api_key.is_empty());
+    }
+
+    #[test]
+    fn find_ffmpeg_finds_nested_archive_binary() {
+        let unique = format!(
+            "snapsub_ffmpeg_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        let nested_bin = root
+            .join("runtime")
+            .join("ffmpeg")
+            .join("ffmpeg-9.1-essentials_build")
+            .join("bin");
+        std::fs::create_dir_all(&nested_bin).unwrap();
+        let expected = nested_bin.join(exe);
+        std::fs::write(&expected, b"stub").unwrap();
+
+        let paths = AppPaths {
+            home: root.clone(),
+            runtime_dir: root.join("runtime"),
+            models_dir: root.join("models"),
+        };
+        let found = paths.find_ffmpeg();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, Some(expected));
     }
 }

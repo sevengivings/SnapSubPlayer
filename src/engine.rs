@@ -158,7 +158,7 @@ pub async fn prepare_pipeline(paths: &AppPaths, opts: &SessionOptions) -> Result
     }
     let ffmpeg_path = paths
         .find_ffmpeg()
-        .context("ffmpeg not found. Install ffmpeg or place it in runtime/ffmpeg/.")?;
+        .context("ffmpeg not found. Run 'snapsub setup' (or click '자동 설치 / 다운로드' in GUI), install ffmpeg, or place it in runtime/ffmpeg/.")?;
 
     let vad_path = ensure_silero_vad(paths).await?;
 

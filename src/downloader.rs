@@ -291,16 +291,29 @@ pub async fn ensure_all_setup(
     Ok(())
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 struct GhRelease {
     tag_name: String,
     assets: Vec<GhAsset>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 struct GhAsset {
     name: String,
     browser_download_url: String,
+}
+
+#[allow(dead_code)]
+fn select_ffmpeg_assets(assets: &[GhAsset]) -> (Option<&GhAsset>, Option<&GhAsset>) {
+    let asset_7z = assets
+        .iter()
+        .find(|a| a.name.contains("essentials_build") && a.name.ends_with(".7z"));
+    let asset_zip = assets
+        .iter()
+        .find(|a| a.name.contains("essentials_build") && a.name.ends_with(".zip"));
+    (asset_7z, asset_zip)
 }
 
 #[cfg(windows)]
@@ -409,6 +422,67 @@ pub async fn ensure_windows_runtimes_with_progress(
         println!("mpv already available: {}", paths.find_mpv().unwrap().display());
     }
 
+    // 3. ffmpeg Windows build (GyanD/codexffmpeg essentials)
+    if paths.find_ffmpeg().is_none() {
+        println!("Resolving latest ffmpeg Windows release...");
+        if let Some(cb) = progress {
+            cb("ffmpeg 릴리스 확인 중...", 0.0);
+        }
+        let rel: GhRelease = client
+            .get("https://api.github.com/repos/GyanD/codexffmpeg/releases/latest")
+            .send()
+            .await
+            .context("failed to query GyanD/codexffmpeg latest release")?
+            .error_for_status()
+            .context("GitHub API error for ffmpeg releases")?
+            .json()
+            .await
+            .context("failed to parse ffmpeg release JSON")?;
+
+        let (asset_7z, asset_zip) = select_ffmpeg_assets(&rel.assets);
+        if asset_7z.is_none() && asset_zip.is_none() {
+            bail!("could not find ffmpeg essentials_build .7z or .zip asset in latest GyanD/codexffmpeg release");
+        }
+
+        let ffmpeg_dir = paths.runtime_dir.join("ffmpeg");
+        std::fs::create_dir_all(&ffmpeg_dir)?;
+
+        if let Some(a7z) = asset_7z {
+            println!("Selected ffmpeg release: {} ({})", rel.tag_name, a7z.name);
+            let archive_7z = ffmpeg_dir.join(&a7z.name);
+            download_file_atomic_with_progress(&a7z.browser_download_url, &archive_7z, &a7z.name, progress).await?;
+            let extract_res = extract_archive(&archive_7z, &ffmpeg_dir);
+            let _ = std::fs::remove_file(&archive_7z);
+            if let Err(err) = extract_res {
+                if let Some(azip) = asset_zip {
+                    eprintln!("7z extraction failed ({err}); falling back to {}...", azip.name);
+                    if let Some(cb) = progress {
+                        cb("ffmpeg ZIP으로 대체 다운로드 중...", 0.0);
+                    }
+                    let archive_zip = ffmpeg_dir.join(&azip.name);
+                    download_file_atomic_with_progress(&azip.browser_download_url, &archive_zip, &azip.name, progress).await?;
+                    extract_archive(&archive_zip, &ffmpeg_dir)?;
+                    let _ = std::fs::remove_file(&archive_zip);
+                } else {
+                    return Err(err);
+                }
+            }
+        } else if let Some(azip) = asset_zip {
+            println!("Selected ffmpeg release: {} ({})", rel.tag_name, azip.name);
+            let archive_zip = ffmpeg_dir.join(&azip.name);
+            download_file_atomic_with_progress(&azip.browser_download_url, &archive_zip, &azip.name, progress).await?;
+            extract_archive(&archive_zip, &ffmpeg_dir)?;
+            let _ = std::fs::remove_file(&archive_zip);
+        }
+
+        let resolved = paths
+            .find_ffmpeg()
+            .context("ffmpeg.exe not found after extracting GyanD/codexffmpeg archive")?;
+        println!("ffmpeg installed: {}", resolved.display());
+    } else {
+        println!("ffmpeg already available: {}", paths.find_ffmpeg().unwrap().display());
+    }
+
     Ok(())
 }
 
@@ -427,15 +501,52 @@ pub async fn ensure_windows_runtimes_with_progress(
 
 fn extract_archive(archive: &Path, dest_dir: &Path) -> Result<()> {
     println!("Extracting {} -> {}...", archive.display(), dest_dir.display());
-    let status = std::process::Command::new("tar")
-        .arg("-xf")
-        .arg(archive)
-        .arg("-C")
-        .arg(dest_dir)
+    let mut cmd = std::process::Command::new("tar");
+    cmd.arg("-xf").arg(archive).arg("-C").arg(dest_dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let status = cmd
         .status()
         .with_context(|| format!("failed to invoke tar for {}", archive.display()))?;
     if !status.success() {
         bail!("tar failed ({status}) extracting {}", archive.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_asset(name: &str) -> GhAsset {
+        GhAsset {
+            name: name.to_string(),
+            browser_download_url: format!("https://example.invalid/{name}"),
+        }
+    }
+
+    #[test]
+    fn select_ffmpeg_assets_prefers_essentials_and_ignores_full_builds() {
+        let assets = vec![
+            mk_asset("ffmpeg-9.1-full_build.7z"),
+            mk_asset("ffmpeg-9.1-full_build.zip"),
+            mk_asset("ffmpeg-9.1-full_build-shared.7z"),
+            mk_asset("ffmpeg-9.1-essentials_build.7z"),
+            mk_asset("ffmpeg-9.1-essentials_build.zip"),
+        ];
+        let (a7z, azip) = select_ffmpeg_assets(&assets);
+        assert_eq!(a7z.map(|a| a.name.as_str()), Some("ffmpeg-9.1-essentials_build.7z"));
+        assert_eq!(azip.map(|a| a.name.as_str()), Some("ffmpeg-9.1-essentials_build.zip"));
+
+        let zip_only = vec![
+            mk_asset("ffmpeg-9.1-full_build.7z"),
+            mk_asset("ffmpeg-9.1-essentials_build.zip"),
+        ];
+        let (a7z, azip) = select_ffmpeg_assets(&zip_only);
+        assert!(a7z.is_none());
+        assert_eq!(azip.map(|a| a.name.as_str()), Some("ffmpeg-9.1-essentials_build.zip"));
+    }
 }
