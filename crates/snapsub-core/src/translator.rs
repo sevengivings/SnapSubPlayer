@@ -19,6 +19,65 @@ pub fn api_v1_endpoint(base_url: &str, leaf: &str) -> String {
     }
 }
 
+fn extract_host(base_url: &str) -> Option<&str> {
+    let trimmed = base_url.trim();
+    let after_scheme = match trimmed.split_once("://") {
+        Some((_, rest)) => rest,
+        None => trimmed,
+    };
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, hp)| hp);
+    let host = if let Some(after_open) = host_port.strip_prefix('[') {
+        after_open
+            .split_once(']')
+            .map(|(h, _)| h)
+            .unwrap_or(after_open)
+    } else {
+        host_port.split_once(':').map_or(host_port, |(h, _)| h)
+    };
+    let host = host.trim();
+    (!host.is_empty()).then_some(host)
+}
+
+pub fn should_send_repeat_penalty(base_url: &str) -> bool {
+    let Some(host) = extract_host(base_url).map(str::to_ascii_lowercase) else {
+        return true;
+    };
+    const EXACT_CLOUD_HOSTS: &[&str] = &[
+        "api.openai.com",
+        "api.anthropic.com",
+        "api.groq.com",
+        "api.mistral.ai",
+        "api.x.ai",
+        "api.deepseek.com",
+        "api.together.xyz",
+        "api.cerebras.ai",
+        "api.fireworks.ai",
+        "openrouter.ai",
+        "api.openrouter.ai",
+        "generativelanguage.googleapis.com",
+        "api.perplexity.ai",
+    ];
+    const CLOUD_SUFFIXES: &[&str] = &[
+        ".openai.com",
+        ".openai.azure.com",
+        ".googleapis.com",
+        ".openrouter.ai",
+    ];
+    if EXACT_CLOUD_HOSTS.contains(&host.as_str()) {
+        return false;
+    }
+    if CLOUD_SUFFIXES.iter().any(|suffix| host.ends_with(suffix)) {
+        return false;
+    }
+    true
+}
+
 #[derive(Debug, Clone)]
 pub struct TranslationConfig {
     pub base_url: String,
@@ -45,7 +104,8 @@ struct ChatRequest<'a> {
     messages: Vec<ChatMessage<'a>>,
     temperature: f32,
     top_p: f32,
-    repeat_penalty: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repeat_penalty: Option<f32>,
     max_tokens: u32,
     stream: bool,
 }
@@ -68,7 +128,8 @@ struct ChatChoice {
 
 #[derive(Deserialize)]
 struct ChatChoiceMessage {
-    content: String,
+    #[serde(default)]
+    content: Option<String>,
 }
 
 impl TranslatorClient {
@@ -191,7 +252,7 @@ impl TranslatorClient {
         );
 
         let url = api_v1_endpoint(&self.cfg.base_url, "chat/completions");
-        let req = ChatRequest {
+        let mut req = ChatRequest {
             model: &self.cfg.model_name,
             messages: vec![
                 ChatMessage { role: "system", content: sys_prompt },
@@ -199,31 +260,42 @@ impl TranslatorClient {
             ],
             temperature: 0.0,
             top_p: 0.9,
-            repeat_penalty: 1.05,
+            repeat_penalty: should_send_repeat_penalty(&self.cfg.base_url).then_some(1.05),
             max_tokens: if batch_mode { 1024 } else { 256 },
             stream: false,
         };
 
-        let mut req_builder = self.http.post(&url).json(&req);
-        if let Some(key) = self
+        let api_key = self
             .cfg
             .api_key
             .as_deref()
             .map(str::trim)
-            .filter(|k| !k.is_empty())
-        {
-            req_builder = req_builder.bearer_auth(key);
-        }
+            .filter(|k| !k.is_empty());
 
-        let resp = req_builder
-            .send()
-            .await
-            .with_context(|| format!("translation request failed to {url}"))?;
-        if !resp.status().is_success() {
+        let resp = loop {
+            let mut req_builder = self.http.post(&url).json(&req);
+            if let Some(key) = api_key {
+                req_builder = req_builder.bearer_auth(key);
+            }
+
+            let resp = req_builder
+                .send()
+                .await
+                .with_context(|| format!("translation request failed to {url}"))?;
+            if resp.status().is_success() {
+                break resp;
+            }
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && req.repeat_penalty.is_some()
+                && body.to_ascii_lowercase().contains("repeat_penalty")
+            {
+                req.repeat_penalty = None;
+                continue;
+            }
             bail!("translation server returned {status}: {body}");
-        }
+        };
         let body: ChatResponse = resp
             .json()
             .await
@@ -231,7 +303,7 @@ impl TranslatorClient {
         body.choices
             .into_iter()
             .next()
-            .map(|c| c.message.content.trim().to_string())
+            .map(|c| strip_thinking_blocks(c.message.content.as_deref().unwrap_or("")))
             .ok_or_else(|| anyhow!("empty choices from translation server"))
     }
 }
@@ -348,12 +420,37 @@ pub fn build_user_prompt(
     format!("{header}\n\n{text}")
 }
 
+/// Remove `<think>...</think>` and `<thought>...</thought>` reasoning blocks
+/// (case-insensitive), dropping unclosed trailing blocks so internal reasoning
+/// never leaks into subtitles.
+pub fn strip_thinking_blocks(raw: &str) -> String {
+    let mut out = raw.to_string();
+    for (open_tag, close_tag) in [("<think>", "</think>"), ("<thought>", "</thought>")] {
+        loop {
+            let lower = out.to_ascii_lowercase();
+            let Some(start) = lower.find(open_tag) else {
+                break;
+            };
+            let content_start = start + open_tag.len();
+            if let Some(rel_end) = lower[content_start..].find(close_tag) {
+                let end = content_start + rel_end + close_tag.len();
+                out.replace_range(start..end, "");
+            } else {
+                out.truncate(start);
+                break;
+            }
+        }
+    }
+    out.trim().to_string()
+}
+
 /// Parse `[N] translation` lines from batch model output.
 pub fn parse_batch_translation(raw: &str, expected_count: usize) -> HashMap<usize, String> {
     let mut parsed: HashMap<usize, String> = HashMap::new();
     let mut current_idx: Option<usize> = None;
 
-    for raw_line in raw.trim().lines() {
+    let cleaned = strip_thinking_blocks(raw);
+    for raw_line in cleaned.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
@@ -409,8 +506,8 @@ pub async fn wait_until_gen_changes(gen_rx: &mut watch::Receiver<u64>, expected_
 }
 
 pub fn clean_translated_line(s: &str) -> String {
-    let trimmed = s.trim();
-    trimmed
+    let stripped = strip_thinking_blocks(s);
+    stripped
         .trim_matches(|c| c == '"' || c == '\u{201C}' || c == '\u{201D}')
         .trim()
         .to_string()
@@ -516,5 +613,75 @@ mod tests {
             api_v1_endpoint("https://openrouter.ai/api/v1/", "models"),
             "https://openrouter.ai/api/v1/models"
         );
+    }
+
+    #[test]
+    fn strips_thinking_and_thought_blocks() {
+        assert_eq!(
+            strip_thinking_blocks("<think>内部思考中...</think>\n안녕하세요."),
+            "안녕하세요."
+        );
+        assert_eq!(
+            strip_thinking_blocks("<thought>translate politely</thought>반갑습니다."),
+            "반갑습니다."
+        );
+        assert_eq!(
+            strip_thinking_blocks("<THINK>draft 1</THINK>감사합니다.<think>draft 2</think>"),
+            "감사합니다."
+        );
+        assert_eq!(
+            strip_thinking_blocks("네, 알겠어요.<think>truncated reasoning without closing tag"),
+            "네, 알겠어요."
+        );
+        assert_eq!(strip_thinking_blocks("<think>unclosed only"), "");
+    }
+
+    #[test]
+    fn parses_batch_translation_after_thinking_block() {
+        let raw = "<think>まず1行目を訳して、次に2行目。</think>\n[1] 안녕하세요.\n[2] 괜찮아요.";
+        let map = parse_batch_translation(raw, 2);
+        assert_eq!(map.get(&1).map(String::as_str), Some("안녕하세요."));
+        assert_eq!(map.get(&2).map(String::as_str), Some("괜찮아요."));
+    }
+
+    #[test]
+    fn omits_repeat_penalty_for_cloud_hosts_only() {
+        assert!(!should_send_repeat_penalty("https://api.openai.com/v1"));
+        assert!(!should_send_repeat_penalty("https://my-resource.openai.azure.com/openai/deployments/gpt-4o"));
+        assert!(!should_send_repeat_penalty("https://generativelanguage.googleapis.com/v1beta/openai"));
+        assert!(!should_send_repeat_penalty("https://openrouter.ai/api/v1"));
+        assert!(!should_send_repeat_penalty("https://api.groq.com/openai/v1"));
+        assert!(!should_send_repeat_penalty("https://api.deepseek.com/v1"));
+
+        assert!(should_send_repeat_penalty("http://127.0.0.1:8080"));
+        assert!(should_send_repeat_penalty("http://192.168.0.10:11434"));
+        assert!(should_send_repeat_penalty("https://ollama.example.duckdns.org/v1"));
+    }
+
+    #[test]
+    fn chat_request_serializes_optional_repeat_penalty() {
+        let without = ChatRequest {
+            model: "gpt-4o-mini",
+            messages: vec![],
+            temperature: 0.0,
+            top_p: 0.9,
+            repeat_penalty: None,
+            max_tokens: 256,
+            stream: false,
+        };
+        let v_without = serde_json::to_value(&without).unwrap();
+        assert!(v_without.get("repeat_penalty").is_none());
+
+        let with = ChatRequest {
+            model: "gemma3:4b",
+            messages: vec![],
+            temperature: 0.0,
+            top_p: 0.9,
+            repeat_penalty: Some(1.05),
+            max_tokens: 256,
+            stream: false,
+        };
+        let v_with = serde_json::to_value(&with).unwrap();
+        assert!(v_with.get("repeat_penalty").is_some());
     }
 }
