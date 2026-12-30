@@ -127,6 +127,24 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
+## Android (폰 / 태블릿, NAS + Tailscale)
+
+기존 Windows 11 / macOS 빌드와 완전히 분리된 경량 안드로이드 클라이언트(`android/` + `crates/snapsub-android`)를 제공합니다.
+
+- **공유 코어**: `crates/snapsub-core` (TinyASR, SRT 캐시, 언어 매핑, OpenAI 호환 번역 클라이언트)
+- **NAS 접속**: **SMB2/3** (`smbj`) 및 **WebDAV** (`OkHttp` + `Range` 스트리밍) — LAN 및 Tailscale IP(`100.x.y.z`) 지원
+- **플레이어 & 오디오**: AndroidX **Media3 (ExoPlayer)** + 내장 로컬 HTTP Range 프록시 + `MediaExtractor`/`MediaCodec` 16 kHz PCM 추출
+- **번역**: 온디바이스 **TinyASR** (자동 다운로드) + 외부/Tailscale LLM API (`llama-server`, Ollama 등 OpenAI 호환)
+- **기존 자막 호환**: NAS 폴더에 데스크톱 버전이 만든 `.srt` / `.<언어>.srt`가 있으면 ASR 없이 즉시 불러옵니다.
+
+### APK 빌드 및 받기
+1. **GitHub Actions (권장)**: [.github/workflows/android.yml](.github/workflows/android.yml)이 `crates/**` / `android/**` 변경 시 (또는 수동 `workflow_dispatch`) `SnapSubPlayer-android-arm64-debug.apk` 아티팩트를 자동 생성합니다.
+2. **로컬 빌드**: JDK 17, Android SDK 35, NDK `27.2.12479018`, `cargo-ndk`, `aarch64-linux-android` 타깃이 필요합니다.
+   ```bash
+   cargo ndk -t arm64-v8a --platform 26 -o android/app/src/main/jniLibs build -p snapsub-android --release --locked
+   cd android && gradle assembleDebug
+   ```
+
 ## 라이선스
 
 GNU General Public License v3.0 or later ([LICENSE](LICENSE)). 제3자 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 참고하세요.
