@@ -127,14 +127,23 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-## Android (폰 / 태블릿, NAS + Tailscale)
+## Android (폰 / 태블릿, NAS + Tailscale + 로컬 비디오)
 
 기존 Windows 11 / macOS 빌드와 완전히 분리된 경량 안드로이드 클라이언트(`android/` + `crates/snapsub-android`)를 제공합니다.
 
-- **공유 코어**: `crates/snapsub-core` (TinyASR, SRT 캐시, 언어 매핑, OpenAI 호환 번역 클라이언트)
-- **NAS 접속**: **SMB2/3** (`smbj`) 및 **WebDAV** (`OkHttp` + `Range` 스트리밍) — LAN 및 Tailscale IP(`100.x.y.z`) 지원
-- **플레이어 & 오디오**: AndroidX **Media3 (ExoPlayer)** + 내장 로컬 HTTP Range 프록시 + `MediaExtractor`/`MediaCodec` 16 kHz PCM 추출
-- **번역**: 온디바이스 **TinyASR** (자동 다운로드) + 외부/Tailscale LLM API (`llama-server`, Ollama 등 OpenAI 호환)
+- **공유 코어**: `crates/snapsub-core` (TinyASR, SRT 캐시, 언어 매핑, OpenAI 호환 번역 클라이언트, 번역 프로필/용어집)
+- **로컬 비디오 & NAS 접속**:
+  - 기기 내 비디오(`MediaStore` 목록 + 권한 없는 SAF 파일 직접 선택) 재생 지원
+  - **SMB2/3** (`smbj`) 및 **WebDAV** (`OkHttp` + `Range` 스트리밍) **읽기 전용** 접속 — LAN 및 Tailscale IP(`100.x.y.z`) 지원, 서버 목록 추가·편집·삭제
+- **플레이어 & 오디오**: AndroidX **Media3 (ExoPlayer)** 몰입형 전체화면 + 내장 로컬 HTTP Range 프록시 + `MediaExtractor`/`MediaCodec` 16 kHz PCM 추출 + 자동 이어서 재생(`처음부터` 버튼 포함) + `ON_PAUSE` 자동 일시정지
+- **실시간 인식 & 비동기 번역**:
+  - 온디바이스 **TinyASR** (`.gz` 자동 다운로드, 동아시아 우선 검색형 전체 언어 목록) + 외부/Tailscale LLM API (`/v1/models` 다중 모델 선택 팝업)
+  - ASR과 번역을 비동기 워커로 분리해 끊김 최소화, 첫 번역 자막 도착 대기 프로그레스 바(`바로 재생` 지원), 좌상단 상시 상태 HUD 배지, 동일 언어(한국어 등) 영상 번역 자동 생략
+  - 데스크톱/Kotoba `translation-profiles.json` 가져오기 지원 (용어집·교정·필터 적용)
+- **자막 캐시 & SRT 내보내기**:
+  - 앱 내부(`files/subtitles/`)에 원문/번역 `.srt` + `meta.json`(처리 구간 `covered`) 자동 보관 및 재활용 (미처리 구간만 이어서 인식, 긴 캐시 구간 자동 점프)
+  - 재생 화면 상단 `⬇ SRT` 및 홈 화면 최근 재생 카드의 `⬇` 버튼으로 **`Download/SnapSubPlayer/`** (`.srt` + `.<언어>.srt` 페어) 또는 SAF 지정 위치에 내보내기
+- **보안**: `allowBackup="false"`, NAS 자격증명·API Key **AndroidKeyStore AES-256-GCM 암호화** 저장, NAS 읽기 전용 접근
 - **기존 자막 호환**: NAS 폴더에 데스크톱 버전이 만든 `.srt` / `.<언어>.srt`가 있으면 ASR 없이 즉시 불러옵니다.
 
 ### APK 빌드 및 받기

@@ -42,10 +42,16 @@ jobs:
 
       - name: Install Android NDK and platform
         run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@cargo-binstall
+
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo binstall -y cargo-ndk
 
       - name: Run shared core and Android bridge host tests
         run: cargo test -p snapsub-core -p snapsub-android --locked

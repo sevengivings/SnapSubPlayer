@@ -47,19 +47,11 @@ class ModelManager(context: Context) {
         }
     }
 
-    suspend fun ensureVad(onProgress: (String, Float) -> Unit = { _, _ -> }): File {
-        val dst = vadFile()
-        if (dst.isFile && dst.length() > 100_000L) return dst
-        downloadFile("$TINYASR_HF_BASE/silero_vad.onnx", dst, "Silero VAD", onProgress)
-        return dst
-    }
+    suspend fun ensureVad(onProgress: (String, Float) -> Unit = { _, _ -> }): File =
+        ensureGzippedModel("silero_vad.onnx.gz", vadFile(), 100_000L, "Silero VAD", onProgress)
 
-    suspend fun ensureTinylid(onProgress: (String, Float) -> Unit = { _, _ -> }): File {
-        val dst = tinylidFile()
-        if (dst.isFile && dst.length() > 500_000L) return dst
-        downloadFile("$TINYASR_HF_BASE/tinylid.bin", dst, "언어 감지기(tinylid)", onProgress)
-        return dst
-    }
+    suspend fun ensureTinylid(onProgress: (String, Float) -> Unit = { _, _ -> }): File =
+        ensureGzippedModel("tinylid.bin.gz", tinylidFile(), 500_000L, "언어 감지기(tinylid)", onProgress)
 
     suspend fun ensureLanguagePack(
         lang: String,
@@ -68,21 +60,32 @@ class ModelManager(context: Context) {
         val info = packInfoFor(lang)
         val packGz = info.packGz ?: throw IllegalArgumentException("지원하지 않는 언어 코드입니다: $lang")
         val tzfName = info.tzfName ?: packGz.removeSuffix(".gz")
-        val dst = tzfFile(tzfName)
-        if (dst.isFile && dst.length() > 1_000_000L) {
-            return@withContext info to dst
-        }
-
-        val gzFile = File(modelsDir, "$packGz.tmp")
-        downloadFile("$TINYASR_HF_BASE/$packGz", gzFile, "TinyASR 모델($tzfName)", onProgress)
-        onProgress("모델 압축 해제 중($tzfName)...", 1f)
-        val ok = SnapSubNative.nativeDecompressGzip(gzFile.absolutePath, dst.absolutePath)
-        gzFile.delete()
-        if (!ok) {
-            val err = SnapSubNative.nativeLastError()
-            throw IllegalStateException("모델 압축 해제 실패: $err")
-        }
+        val dst = ensureGzippedModel(packGz, tzfFile(tzfName), 1_000_000L, "TinyASR 모델($tzfName)", onProgress)
         info to dst
+    }
+
+    private suspend fun ensureGzippedModel(
+        gzName: String,
+        dst: File,
+        minBytes: Long,
+        label: String,
+        onProgress: (String, Float) -> Unit,
+    ): File = withContext(Dispatchers.IO) {
+        if (dst.isFile && dst.length() > minBytes) return@withContext dst
+
+        val gzFile = File(modelsDir, "$gzName.tmp")
+        try {
+            downloadFile("$TINYASR_HF_BASE/$gzName", gzFile, label, onProgress)
+            onProgress("$label 압축 해제 중...", 1f)
+            val ok = SnapSubNative.nativeDecompressGzip(gzFile.absolutePath, dst.absolutePath)
+            if (!ok) {
+                val err = SnapSubNative.nativeLastError()
+                throw IllegalStateException("$label 압축 해제 실패: $err")
+            }
+        } finally {
+            gzFile.delete()
+        }
+        dst
     }
 
     private suspend fun downloadFile(

@@ -1,20 +1,22 @@
 use std::io::Write;
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use snapsub_core::asr::{TinyAsrEngine, detect_language};
-use snapsub_core::cache::{TimelineCache, parse_srt_str};
+use snapsub_core::cache::{TimelineCache, format_entries_to_srt, parse_srt_str};
 use snapsub_core::languages::{
     all_supported_languages, is_cjk_lang, normalize_lang_code, pack_for_lang, tzf_filename,
 };
-use snapsub_core::profiles::TranslationProfile;
+use snapsub_core::profiles::{
+    DEFAULT_PROFILE_NAME, TranslationProfile, find_profile, parse_profiles_json,
+};
 use snapsub_core::style::KoreanStyle;
 use snapsub_core::translator::{TranslationConfig, TranslatorClient, api_v1_endpoint};
 
@@ -38,6 +40,10 @@ pub struct SessionInitConfig {
     pub api_key: Option<String>,
     #[serde(default)]
     pub context_terms: Vec<String>,
+    #[serde(default)]
+    pub profile_json: Option<String>,
+    #[serde(default)]
+    pub profile_name: Option<String>,
 }
 
 fn default_target_lang() -> String {
@@ -88,6 +94,7 @@ pub struct ApiTestResult {
     pub ok: bool,
     pub message: String,
     pub model: Option<String>,
+    pub models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +112,22 @@ pub struct ActiveSubtitleDto {
     pub id: Option<u64>,
     pub original: String,
     pub translated: Option<String>,
+    pub total_cues: usize,
+    pub translated_cues: usize,
+    pub pending_translations: usize,
+    pub translate_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SrtExportResult {
+    pub ok: bool,
+    pub source_lang: String,
+    pub total_cues: usize,
+    pub translated_cues: usize,
+    pub translated_srt: String,
+    pub translated_only_srt: String,
+    pub original_srt: String,
+    pub covered: Vec<[f64; 2]>,
 }
 
 pub fn parse_korean_style(raw: &str) -> KoreanStyle {
@@ -206,6 +229,40 @@ pub fn detect_language_from_files(tinylid_path: &Path, vad_path: &Path, pcm: &[f
     }
 }
 
+fn parse_models_response(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let push_unique = |out: &mut Vec<String>, raw: &str| {
+        let id = raw.trim();
+        if !id.is_empty() && !out.iter().any(|existing| existing == id) {
+            out.push(id.to_string());
+        }
+    };
+
+    if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(|id| id.as_str()) {
+                push_unique(&mut out, id);
+            }
+        }
+    }
+
+    if out.is_empty()
+        && let Some(arr) = v.get("models").and_then(|d| d.as_array())
+    {
+        for item in arr {
+            if let Some(id) = item
+                .get("id")
+                .or_else(|| item.get("name"))
+                .and_then(|id| id.as_str())
+            {
+                push_unique(&mut out, id);
+            }
+        }
+    }
+
+    out
+}
+
 pub fn test_api_connection(api_url: &str, api_key: Option<&str>) -> ApiTestResult {
     let base = api_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -213,6 +270,7 @@ pub fn test_api_connection(api_url: &str, api_key: Option<&str>) -> ApiTestResul
             ok: false,
             message: "API URL이 비어 있습니다.".to_string(),
             model: None,
+            models: Vec::new(),
         };
     }
 
@@ -226,6 +284,7 @@ pub fn test_api_connection(api_url: &str, api_key: Option<&str>) -> ApiTestResul
                 ok: false,
                 message: format!("런타임 초기화 실패: {err}"),
                 model: None,
+                models: Vec::new(),
             };
         }
     };
@@ -241,6 +300,7 @@ pub fn test_api_connection(api_url: &str, api_key: Option<&str>) -> ApiTestResul
                     ok: false,
                     message: format!("HTTP 클라이언트 오류: {err}"),
                     model: None,
+                    models: Vec::new(),
                 };
             }
         };
@@ -254,26 +314,23 @@ pub fn test_api_connection(api_url: &str, api_key: Option<&str>) -> ApiTestResul
         if let Ok(resp) = req.send().await
             && resp.status().is_success()
         {
-            let detected = resp
+            let models = resp
                 .json::<serde_json::Value>()
                 .await
                 .ok()
-                .and_then(|v| {
-                    v.get("data")
-                        .and_then(|d| d.as_array())
-                        .and_then(|arr| arr.first())
-                        .and_then(|m| m.get("id"))
-                        .and_then(|id| id.as_str())
-                        .map(ToString::to_string)
-                });
-            let message = match &detected {
-                Some(id) => format!("연결 성공 ({id})"),
-                None => "연결 성공 (/v1/models 응답)".to_string(),
+                .map(|v| parse_models_response(&v))
+                .unwrap_or_default();
+            let detected = models.first().cloned();
+            let message = match models.len() {
+                0 => "연결 성공 (/v1/models 응답)".to_string(),
+                1 => format!("연결 성공 ({})", models[0]),
+                n => format!("연결 성공 ({n}개 모델)"),
             };
             return ApiTestResult {
                 ok: true,
                 message,
                 model: detected,
+                models,
             };
         }
 
@@ -289,31 +346,164 @@ pub fn test_api_connection(api_url: &str, api_key: Option<&str>) -> ApiTestResul
                 ok: true,
                 message: "연결 성공 (/health 정상)".to_string(),
                 model: None,
+                models: Vec::new(),
             },
             Ok(resp) => ApiTestResult {
                 ok: false,
                 message: format!("서버 응답 오류 ({})", resp.status()),
                 model: None,
+                models: Vec::new(),
             },
             Err(err) => ApiTestResult {
                 ok: false,
                 message: format!("연결 실패: {err}"),
                 model: None,
+                models: Vec::new(),
             },
         }
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileSummaryItem {
+    pub name: String,
+    pub terms: usize,
+    pub corrections: usize,
+    pub filters: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfilesParseResult {
+    pub ok: bool,
+    pub profiles: Vec<ProfileSummaryItem>,
+    pub error: Option<String>,
+}
+
+pub fn parse_profiles_summary_json(raw: &str) -> String {
+    let result = match parse_profiles_json(raw) {
+        Ok(list) => ProfilesParseResult {
+            ok: true,
+            profiles: list
+                .into_iter()
+                .map(|p| ProfileSummaryItem {
+                    name: p.name,
+                    terms: p.terms.len(),
+                    corrections: p.corrections.len(),
+                    filters: p.subtitle_filters.len(),
+                })
+                .collect(),
+            error: None,
+        },
+        Err(err) => ProfilesParseResult {
+            ok: false,
+            profiles: Vec::new(),
+            error: Some(format!("{err:#}")),
+        },
+    };
+    serde_json::to_string(&result)
+        .unwrap_or_else(|_| r#"{"ok":false,"profiles":[],"error":"serialize failed"}"#.to_string())
+}
+
 pub struct AndroidSession {
+    #[allow(dead_code)]
     rt: tokio::runtime::Runtime,
     asr: Option<TinyAsrEngine>,
-    cache: Mutex<TimelineCache>,
+    cache: Arc<Mutex<TimelineCache>>,
     translator: Option<TranslatorClient>,
-    generation: AtomicU64,
+    profile: TranslationProfile,
+    has_translator: bool,
+    generation: Arc<AtomicU64>,
     gen_tx: watch::Sender<u64>,
-    gen_rx: watch::Receiver<u64>,
+    playback_pos_bits: Arc<AtomicU64>,
+    translate_notify: Arc<Notify>,
+    shutdown: Arc<AtomicBool>,
+    last_translate_error: Arc<Mutex<Option<String>>>,
     #[allow(dead_code)]
     source_lang: String,
+}
+
+impl Drop for AndroidSession {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        self.translate_notify.notify_waiters();
+    }
+}
+
+async fn run_android_translation_worker(
+    translator: TranslatorClient,
+    cache: Arc<Mutex<TimelineCache>>,
+    generation: Arc<AtomicU64>,
+    gen_rx: watch::Receiver<u64>,
+    playback_pos_bits: Arc<AtomicU64>,
+    notify: Arc<Notify>,
+    shutdown: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
+) {
+    let mut completed_batches = 0u64;
+    while !shutdown.load(Ordering::SeqCst) {
+        let (batch, recent_ctx) = {
+            let pos = f64::from_bits(playback_pos_bits.load(Ordering::Relaxed));
+            let c = cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pending = c.untranslated_in_range((pos - 2.0).max(0.0), pos + 120.0);
+            if pending.is_empty() {
+                pending = c.all_untranslated();
+            }
+            if pending.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                // Fast-start: keep the very first batches small so translated subtitles appear ASAP.
+                let urgent = pending[0].1 <= pos + 15.0;
+                let max_batch = if urgent && completed_batches < 2 { 2 } else { 6 };
+                let chosen: Vec<(u64, String)> = pending
+                    .into_iter()
+                    .take(max_batch)
+                    .map(|(id, _, text)| (id, text))
+                    .collect();
+                let ctx = c.recent_context_before(chosen[0].0, 3);
+                (chosen, ctx)
+            }
+        };
+
+        if batch.is_empty() {
+            tokio::select! {
+                _ = notify.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
+            continue;
+        }
+
+        let expected_gen = generation.load(Ordering::SeqCst);
+        let texts: Vec<String> = batch.iter().map(|(_, s)| s.clone()).collect();
+        match translator
+            .translate_batch_cancelable(&texts, &recent_ctx, expected_gen, gen_rx.clone())
+            .await
+        {
+            Ok(Some(results)) => {
+                let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+                for ((id, _), tr_text) in batch.iter().zip(results.into_iter()) {
+                    c.set_translation(*id, tr_text);
+                }
+                drop(c);
+                completed_batches = completed_batches.saturating_add(1);
+                if let Ok(mut err_slot) = last_error.lock() {
+                    *err_slot = None;
+                }
+            }
+            Ok(None) => {
+                // Generation bumped (seek): immediately loop to prioritize the new playback position.
+                continue;
+            }
+            Err(err) => {
+                if let Ok(mut err_slot) = last_error.lock() {
+                    *err_slot = Some(format!("{err:#}"));
+                }
+                tokio::select! {
+                    _ = notify.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
+                }
+            }
+        }
+    }
 }
 
 impl AndroidSession {
@@ -327,7 +517,34 @@ impl AndroidSession {
         let source_lang = normalize_lang_code(&cfg.source_lang)
             .unwrap_or("ja")
             .to_string();
+        let target_lang = normalize_lang_code(&cfg.target_lang)
+            .unwrap_or_else(|| {
+                let trimmed = cfg.target_lang.trim();
+                if trimmed.is_empty() { "ko" } else { trimmed }
+            })
+            .to_string();
+        let same_language = source_lang.eq_ignore_ascii_case(&target_lang);
         let is_cjk = is_cjk_lang(&source_lang);
+
+        let profile = match (
+            cfg.profile_json.as_deref().filter(|s| !s.trim().is_empty()),
+            cfg.profile_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != DEFAULT_PROFILE_NAME),
+        ) {
+            (Some(raw), Some(name)) => parse_profiles_json(raw)
+                .map(|list| find_profile(&list, name))
+                .unwrap_or_default(),
+            _ => TranslationProfile::default(),
+        };
+
+        let mut merged_context_terms = cfg.context_terms.clone();
+        for phrase in profile.asr_context_phrases() {
+            if !merged_context_terms.iter().any(|existing| existing == &phrase) {
+                merged_context_terms.push(phrase);
+            }
+        }
 
         let asr = match (
             cfg.tzf_path.as_deref().filter(|s| !s.trim().is_empty()),
@@ -349,14 +566,14 @@ impl AndroidSession {
                     is_cjk,
                     cfg.threads.clamp(1, 8),
                     cfg.beam.clamp(1, 6),
-                    cfg.context_terms.clone(),
+                    merged_context_terms.clone(),
                 )?;
                 Some(engine)
             }
             _ => None,
         };
 
-        let translator = if cfg.translate {
+        let translator = if cfg.translate && !same_language {
             let api_url = cfg
                 .api_url
                 .as_deref()
@@ -382,10 +599,10 @@ impl AndroidSession {
                         model_name,
                         api_key,
                         source_lang: source_lang.clone(),
-                        target_lang: cfg.target_lang,
+                        target_lang,
                         style: parse_korean_style(&cfg.style),
-                        context_terms: cfg.context_terms,
-                        profile: TranslationProfile::default(),
+                        context_terms: merged_context_terms.clone(),
+                        profile: profile.clone(),
                     })?;
                     Some(client)
                 }
@@ -395,15 +612,41 @@ impl AndroidSession {
             None
         };
 
+        let has_translator = translator.is_some();
+        let cache = Arc::new(Mutex::new(TimelineCache::new()));
+        let generation = Arc::new(AtomicU64::new(1));
         let (gen_tx, gen_rx) = watch::channel(1u64);
+        let playback_pos_bits = Arc::new(AtomicU64::new(0.0f64.to_bits()));
+        let translate_notify = Arc::new(Notify::new());
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let last_translate_error = Arc::new(Mutex::new(None));
+
+        if let Some(tr_client) = translator.clone() {
+            rt.spawn(run_android_translation_worker(
+                tr_client,
+                Arc::clone(&cache),
+                Arc::clone(&generation),
+                gen_rx,
+                Arc::clone(&playback_pos_bits),
+                Arc::clone(&translate_notify),
+                Arc::clone(&shutdown),
+                Arc::clone(&last_translate_error),
+            ));
+        }
+
         Ok(Self {
             rt,
             asr,
-            cache: Mutex::new(TimelineCache::new()),
+            cache,
             translator,
-            generation: AtomicU64::new(1),
+            profile,
+            has_translator,
+            generation,
             gen_tx,
-            gen_rx,
+            playback_pos_bits,
+            translate_notify,
+            shutdown,
+            last_translate_error,
             source_lang,
         })
     }
@@ -416,12 +659,66 @@ impl AndroidSession {
             .filter(|s| !s.trim().is_empty())
             .map(parse_srt_str);
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.load_from_srts(tr_cues.as_deref(), orig_cues.as_deref())
+        let count = cache.load_from_srts(tr_cues.as_deref(), orig_cues.as_deref());
+        drop(cache);
+        if count > 0 && self.has_translator {
+            self.translate_notify.notify_one();
+        }
+        count
+    }
+
+    pub fn load_partial_cache(
+        &self,
+        translated: Option<&str>,
+        original: Option<&str>,
+        covered: &[(f64, f64)],
+    ) -> usize {
+        let tr_cues = translated
+            .filter(|s| !s.trim().is_empty())
+            .map(parse_srt_str);
+        let orig_cues = original
+            .filter(|s| !s.trim().is_empty())
+            .map(parse_srt_str);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let count = cache.load_partial_cache(tr_cues.as_deref(), orig_cues.as_deref(), covered);
+        let has_untranslated = cache.untranslated_count() > 0;
+        drop(cache);
+        if has_untranslated && self.has_translator {
+            self.translate_notify.notify_one();
+        }
+        count
+    }
+
+    pub fn export_srt_data(&self) -> SrtExportResult {
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = cache.entries();
+        let total_cues = entries.len();
+        let (translated_srt, _) = format_entries_to_srt(entries, true, true);
+        let (translated_only_srt, translated_cues) = format_entries_to_srt(entries, true, false);
+        let (original_srt, _) = format_entries_to_srt(entries, false, true);
+        let covered = cache
+            .covered_ranges()
+            .into_iter()
+            .map(|(s, e)| [s, e])
+            .collect();
+        SrtExportResult {
+            ok: true,
+            source_lang: self.source_lang.clone(),
+            total_cues,
+            translated_cues,
+            translated_srt,
+            translated_only_srt,
+            original_srt,
+            covered,
+        }
     }
 
     pub fn bump_generation(&self) -> u64 {
         let next = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.gen_tx.send(next);
+        if self.has_translator {
+            self.translate_notify.notify_one();
+        }
         next
     }
 
@@ -441,19 +738,44 @@ impl AndroidSession {
     }
 
     pub fn active_subtitle_at(&self, pos_s: f64) -> ActiveSubtitleDto {
+        self.playback_pos_bits
+            .store(pos_s.max(0.0).to_bits(), Ordering::Relaxed);
         let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        match cache.active_display_at(pos_s) {
+        let total_cues = cache.entries().len();
+        let pending_translations = if self.has_translator {
+            cache.untranslated_count()
+        } else {
+            0
+        };
+        let translated_cues = total_cues.saturating_sub(pending_translations);
+        let active = cache.active_display_at(pos_s);
+        drop(cache);
+        let translate_error = self
+            .last_translate_error
+            .lock()
+            .ok()
+            .and_then(|e| e.clone());
+
+        match active {
             Some((id, original, translated)) => ActiveSubtitleDto {
                 visible: true,
                 id: Some(id),
                 original,
                 translated,
+                total_cues,
+                translated_cues,
+                pending_translations,
+                translate_error,
             },
             None => ActiveSubtitleDto {
                 visible: false,
                 id: None,
                 original: String::new(),
                 translated: None,
+                total_cues,
+                translated_cues,
+                pending_translations,
+                translate_error,
             },
         }
     }
@@ -479,6 +801,19 @@ impl AndroidSession {
                 cancelled: true,
                 error: None,
             };
+        }
+
+        {
+            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.is_range_covered(offset_s, window_end_s) {
+                return WindowResult {
+                    ok: true,
+                    inserted: 0,
+                    translated: 0,
+                    cancelled: false,
+                    error: None,
+                };
+            }
         }
 
         let Some(asr) = &self.asr else {
@@ -514,43 +849,41 @@ impl AndroidSession {
             };
         }
 
-        let pending_items: Vec<(u64, String)> = {
+        let inserted = {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.mark_covered(offset_s, window_end_s);
-            let mut items = Vec::new();
+            let mut count = 0usize;
             for seg in segments {
-                if let Some(id) = cache.insert_segment(seg.start, seg.end, seg.text.clone(), expected_gen) {
-                    items.push((id, seg.text));
+                let Some(cleaned) = self.profile.apply_to_asr_text(&seg.text) else {
+                    continue;
+                };
+                if cache
+                    .insert_segment(seg.start, seg.end, cleaned, expected_gen)
+                    .is_some()
+                {
+                    count += 1;
                 }
             }
-            items
+            count
         };
 
-        let inserted = pending_items.len();
-        if pending_items.is_empty() || self.translator.is_none() {
-            return WindowResult {
-                ok: true,
-                inserted,
-                translated: 0,
-                cancelled: false,
-                error: None,
-            };
+        if inserted > 0 && self.has_translator {
+            self.translate_notify.notify_one();
         }
 
-        let (translated, cancelled, error) = self.translate_items(&pending_items, expected_gen);
         WindowResult {
-            ok: error.is_none(),
+            ok: true,
             inserted,
-            translated,
-            cancelled,
-            error,
+            translated: 0,
+            cancelled: false,
+            error: None,
         }
     }
 
     pub fn translate_untranslated_range(
         &self,
-        start_s: f64,
-        end_s: f64,
+        _start_s: f64,
+        _end_s: f64,
         expected_gen: u64,
     ) -> WindowResult {
         if self.generation.load(Ordering::SeqCst) != expected_gen {
@@ -563,86 +896,17 @@ impl AndroidSession {
             };
         }
 
-        if self.translator.is_none() {
-            return WindowResult {
-                ok: true,
-                inserted: 0,
-                translated: 0,
-                cancelled: false,
-                error: None,
-            };
+        if self.has_translator {
+            self.translate_notify.notify_one();
         }
 
-        let missing: Vec<(u64, String)> = {
-            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache
-                .untranslated_in_range(start_s, end_s)
-                .into_iter()
-                .map(|(id, _, text)| (id, text))
-                .collect()
-        };
-
-        if missing.is_empty() {
-            return WindowResult {
-                ok: true,
-                inserted: 0,
-                translated: 0,
-                cancelled: false,
-                error: None,
-            };
-        }
-
-        let (translated, cancelled, error) = self.translate_items(&missing, expected_gen);
         WindowResult {
-            ok: error.is_none(),
+            ok: true,
             inserted: 0,
-            translated,
-            cancelled,
-            error,
+            translated: 0,
+            cancelled: false,
+            error: None,
         }
-    }
-
-    fn translate_items(
-        &self,
-        items: &[(u64, String)],
-        expected_gen: u64,
-    ) -> (usize, bool, Option<String>) {
-        let Some(translator) = self.translator.clone() else {
-            return (0, false, None);
-        };
-
-        let mut total_translated = 0usize;
-        for batch in items.chunks(8) {
-            if self.generation.load(Ordering::SeqCst) != expected_gen {
-                return (total_translated, true, None);
-            }
-            let recent_ctx = {
-                let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                cache.recent_context_before(batch[0].0, 3)
-            };
-            let texts: Vec<String> = batch.iter().map(|(_, s)| s.clone()).collect();
-            let gen_rx = self.gen_rx.clone();
-
-            let res = self.rt.block_on(async {
-                translator
-                    .translate_batch_cancelable(&texts, &recent_ctx, expected_gen, gen_rx)
-                    .await
-            });
-
-            match res {
-                Ok(Some(results)) => {
-                    let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                    for ((id, _), tr_text) in batch.iter().zip(results.into_iter()) {
-                        if cache.set_translation(*id, tr_text) {
-                            total_translated += 1;
-                        }
-                    }
-                }
-                Ok(None) => return (total_translated, true, None),
-                Err(err) => return (total_translated, false, Some(format!("{err:#}"))),
-            }
-        }
-        (total_translated, false, None)
     }
 }
 
@@ -694,6 +958,8 @@ mod tests {
             api_model: None,
             api_key: None,
             context_terms: Vec::new(),
+            profile_json: None,
+            profile_name: None,
         };
         let session = AndroidSession::create(cfg).unwrap();
         let orig_srt = "1\n00:00:01,000 --> 00:00:03,000\nこんにちは\n";
@@ -712,6 +978,9 @@ mod tests {
         assert!(active.visible);
         assert_eq!(active.original, "こんにちは");
         assert_eq!(active.translated.as_deref(), Some("안녕하세요"));
+        assert_eq!(active.total_cues, 1);
+        assert_eq!(active.translated_cues, 1);
+        assert_eq!(active.pending_translations, 0);
 
         let g2 = session.bump_generation();
         assert_eq!(g2, 2);
@@ -737,5 +1006,184 @@ mod tests {
         let got = std::fs::read(&dst).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got, payload);
+    }
+
+    #[test]
+    fn parses_and_deduplicates_model_list() {
+        let openai = serde_json::json!({
+            "data": [
+                { "id": "hy-mt3-7b" },
+                { "id": "  " },
+                { "id": "qwen2.5:14b" },
+                { "id": "hy-mt3-7b" },
+                { "id": " llama3.3:8b " }
+            ]
+        });
+        assert_eq!(
+            parse_models_response(&openai),
+            vec!["hy-mt3-7b", "qwen2.5:14b", "llama3.3:8b"]
+        );
+
+        let fallback = serde_json::json!({
+            "models": [
+                { "name": "gemma3:12b" },
+                { "id": "mistral:7b" },
+                { "name": "gemma3:12b" }
+            ]
+        });
+        assert_eq!(
+            parse_models_response(&fallback),
+            vec!["gemma3:12b", "mistral:7b"]
+        );
+    }
+
+    #[test]
+    fn disables_translator_when_source_matches_target_lang() {
+        let session = AndroidSession::create(SessionInitConfig {
+            tzf_path: None,
+            vad_path: None,
+            source_lang: "ko".to_string(),
+            target_lang: "ko".to_string(),
+            style: "polite".to_string(),
+            threads: 2,
+            beam: 4,
+            translate: true,
+            api_url: Some("http://127.0.0.1:11434".to_string()),
+            api_model: Some("test-model".to_string()),
+            api_key: None,
+            context_terms: vec![],
+            profile_json: None,
+            profile_name: None,
+        })
+        .unwrap();
+
+        assert!(!session.has_translator);
+        let orig_srt = "1\n00:00:01,000 --> 00:00:03,000\n안녕하세요\n";
+        assert_eq!(session.load_srts(None, Some(orig_srt)), 1);
+
+        let active = session.active_subtitle_at(1.5);
+        assert!(active.visible);
+        assert_eq!(active.original, "안녕하세요");
+        assert!(active.translated.is_none());
+        assert_eq!(active.pending_translations, 0);
+    }
+
+    #[test]
+    fn exports_and_restores_partial_cache() {
+        let session = AndroidSession::create(SessionInitConfig {
+            tzf_path: None,
+            vad_path: None,
+            source_lang: "ja".to_string(),
+            target_lang: "ko".to_string(),
+            style: "polite".to_string(),
+            threads: 2,
+            beam: 4,
+            translate: false,
+            api_url: None,
+            api_model: None,
+            api_key: None,
+            context_terms: vec![],
+            profile_json: None,
+            profile_name: None,
+        })
+        .unwrap();
+
+        let orig = "1\n00:00:01,000 --> 00:00:03,000\nこんにちは\n\n2\n00:00:05,000 --> 00:00:07,000\nじゃあね\n";
+        let tr = "1\n00:00:01,000 --> 00:00:03,000\n안녕하세요\n";
+        let count = session.load_partial_cache(Some(tr), Some(orig), &[(0.0, 10.0)]);
+        assert_eq!(count, 2);
+        assert!(session.is_range_covered(0.0, 10.0));
+        assert!(!session.is_range_covered(10.0, 30.0));
+
+        let exported = session.export_srt_data();
+        assert!(exported.ok);
+        assert_eq!(exported.source_lang, "ja");
+        assert_eq!(exported.total_cues, 2);
+        assert_eq!(exported.translated_cues, 1);
+        assert!(exported.translated_only_srt.contains("안녕하세요"));
+        assert!(!exported.translated_only_srt.contains("じゃあね"));
+        assert!(exported.translated_srt.contains("じゃあね"));
+        assert_eq!(exported.covered, vec![[0.0, 10.0]]);
+    }
+
+    #[test]
+    fn skips_window_when_already_covered() {
+        let session = AndroidSession::create(SessionInitConfig {
+            tzf_path: None,
+            vad_path: None,
+            source_lang: "ja".to_string(),
+            target_lang: "ko".to_string(),
+            style: "polite".to_string(),
+            threads: 2,
+            beam: 4,
+            translate: false,
+            api_url: None,
+            api_model: None,
+            api_key: None,
+            context_terms: vec![],
+            profile_json: None,
+            profile_name: None,
+        })
+        .unwrap();
+
+        let orig = "1\n00:00:22,000 --> 00:00:25,000\nおかえり\n";
+        let tr = "1\n00:00:22,000 --> 00:00:25,000\n다녀왔어\n";
+        assert_eq!(session.load_partial_cache(Some(tr), Some(orig), &[(20.0, 40.0)]), 1);
+
+        let skipped = session.transcribe_and_translate_window(&[], 22.0, 26.0, 1);
+        assert!(skipped.ok);
+        assert_eq!(skipped.inserted, 0);
+        assert!(!skipped.cancelled);
+
+        let active = session.active_subtitle_at(23.0);
+        assert!(active.visible);
+        assert_eq!(active.original, "おかえり");
+        assert_eq!(active.translated.as_deref(), Some("다녀왔어"));
+    }
+
+    #[test]
+    fn parses_profiles_summary_and_applies_profile_rules() {
+        let raw = r#"{
+            "profiles": [
+                {
+                    "name": "테스트",
+                    "instruction": "자연스럽게 번역",
+                    "terms": [{"source": "田中", "target": "다나카"}],
+                    "corrections": [{"source": "誤字", "target": "正字"}],
+                    "subtitle_filters": [{"pattern": "무음"}]
+                }
+            ]
+        }"#;
+        let summary_json = parse_profiles_summary_json(raw);
+        let v: serde_json::Value = serde_json::from_str(&summary_json).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["profiles"][0]["name"], "테스트");
+        assert_eq!(v["profiles"][0]["terms"], 1);
+        assert_eq!(v["profiles"][0]["corrections"], 1);
+        assert_eq!(v["profiles"][0]["filters"], 1);
+
+        let session = AndroidSession::create(SessionInitConfig {
+            tzf_path: None,
+            vad_path: None,
+            source_lang: "ja".to_string(),
+            target_lang: "ko".to_string(),
+            style: "polite".to_string(),
+            threads: 2,
+            beam: 4,
+            translate: false,
+            api_url: None,
+            api_model: None,
+            api_key: None,
+            context_terms: vec![],
+            profile_json: Some(raw.to_string()),
+            profile_name: Some("테스트".to_string()),
+        })
+        .unwrap();
+        assert_eq!(session.profile.name, "테스트");
+        assert_eq!(
+            session.profile.apply_to_asr_text("誤字です").as_deref(),
+            Some("正字です")
+        );
+        assert!(session.profile.apply_to_asr_text("무음").is_none());
     }
 }

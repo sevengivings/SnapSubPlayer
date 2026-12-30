@@ -10,7 +10,8 @@ use jni::sys::{jboolean, jdouble, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 
 use crate::session::{
     AndroidSession, SessionInitConfig, decompress_gzip_atomic, detect_language_from_files,
-    pack_for_lang_json, parse_korean_style, supported_languages_json, test_api_connection,
+    pack_for_lang_json, parse_korean_style, parse_profiles_summary_json, supported_languages_json,
+    test_api_connection,
 };
 
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
@@ -230,6 +231,51 @@ pub extern "system" fn Java_com_snapsub_android_nativebridge_SnapSubNative_nativ
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_snapsub_android_nativebridge_SnapSubNative_nativeLoadPartialCache(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    translated_srt: JString,
+    original_srt: JString,
+    covered_json: JString,
+) -> jint {
+    with_panic_guard(0, || {
+        clear_last_error();
+        let Some(session) = (unsafe { session_ref(handle) }) else {
+            set_last_error("session handle is null");
+            return 0;
+        };
+        let tr = get_string(&mut env, &translated_srt);
+        let orig = get_string(&mut env, &original_srt);
+        let covered_raw = get_string(&mut env, &covered_json).unwrap_or_else(|| "[]".to_string());
+        let covered: Vec<(f64, f64)> = serde_json::from_str::<Vec<[f64; 2]>>(&covered_raw)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|[s, e]| (s, e))
+            .collect();
+        session.load_partial_cache(tr.as_deref(), orig.as_deref(), &covered) as jint
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_snapsub_android_nativebridge_SnapSubNative_nativeExportSrtJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    with_panic_guard(std::ptr::null_mut(), || {
+        clear_last_error();
+        let Some(session) = (unsafe { session_ref(handle) }) else {
+            set_last_error("session handle is null");
+            return new_jstring(&mut env, r#"{"ok":false}"#);
+        };
+        let res = session.export_srt_data();
+        let json = serde_json::to_string(&res).unwrap_or_else(|_| r#"{"ok":false}"#.to_string());
+        new_jstring(&mut env, &json)
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_snapsub_android_nativebridge_SnapSubNative_nativeTranscribeWindow(
     mut env: JNIEnv,
     _class: JClass,
@@ -397,6 +443,20 @@ pub extern "system" fn Java_com_snapsub_android_nativebridge_SnapSubNative_nativ
             let _ = unsafe { Box::from_raw(handle as *mut AndroidSession) };
         }
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_snapsub_android_nativebridge_SnapSubNative_nativeParseProfilesSummaryJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_json: JString,
+) -> jstring {
+    with_panic_guard(std::ptr::null_mut(), || {
+        clear_last_error();
+        let raw = get_string(&mut env, &raw_json).unwrap_or_default();
+        let json = parse_profiles_summary_json(&raw);
+        new_jstring(&mut env, &json)
+    })
 }
 
 #[unsafe(no_mangle)]

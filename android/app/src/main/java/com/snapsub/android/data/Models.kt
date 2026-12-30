@@ -31,6 +31,29 @@ data class NasServer(
     }
 }
 
+const val LOCAL_SERVER_ID = "__local__"
+const val LOCAL_SERVER_NAME = "기기 내 비디오"
+
+sealed class PlaybackTarget {
+    abstract val title: String
+    abstract val key: String
+
+    data class Nas(
+        val server: NasServer,
+        val path: String,
+        override val title: String,
+    ) : PlaybackTarget() {
+        override val key: String get() = "nas:${server.id}:$path"
+    }
+
+    data class Local(
+        val uriString: String,
+        override val title: String,
+    ) : PlaybackTarget() {
+        override val key: String get() = "local:$uriString"
+    }
+}
+
 @Serializable
 data class RecentMedia(
     val serverId: String,
@@ -52,9 +75,11 @@ data class PlayerSettings(
     val apiKey: String = "",
     val bilingual: Boolean = false,
     val fontSizeSp: Int = 20,
+    val subtitleBottomPaddingDp: Int = 28,
     val lookaheadS: Double = 60.0,
     val useExistingSrt: Boolean = true,
     val asrThreads: Int = 4,
+    val profileName: String = "없음",
 )
 
 fun styleLabelKo(style: String): String = when (style) {

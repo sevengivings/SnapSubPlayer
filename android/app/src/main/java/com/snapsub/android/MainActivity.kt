@@ -11,7 +11,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.snapsub.android.data.AppPreferences
-import com.snapsub.android.data.NasServer
+import com.snapsub.android.data.LOCAL_SERVER_ID
+import com.snapsub.android.data.LOCAL_SERVER_NAME
+import com.snapsub.android.data.PlaybackTarget
 import com.snapsub.android.data.RecentMedia
 import com.snapsub.android.ui.LibraryScreen
 import com.snapsub.android.ui.PlayerScreen
@@ -29,7 +31,7 @@ class MainActivity : ComponentActivity() {
                 var servers by remember { mutableStateOf(prefs.loadServers()) }
                 var settings by remember { mutableStateOf(prefs.loadSettings()) }
                 var recents by remember { mutableStateOf(prefs.loadRecents()) }
-                var pendingPlay by remember { mutableStateOf<Triple<NasServer, String, String>?>(null) }
+                var pendingPlay by remember { mutableStateOf<PlaybackTarget?>(null) }
 
                 NavHost(navController = navController, startDestination = "library") {
                     composable("library") {
@@ -40,6 +42,11 @@ class MainActivity : ComponentActivity() {
                                 val updated = servers + newServer
                                 servers = updated
                                 prefs.saveServers(updated)
+                            },
+                            onUpdateServer = { editedServer ->
+                                prefs.updateServer(editedServer)
+                                servers = prefs.loadServers()
+                                recents = prefs.loadRecents()
                             },
                             onDeleteServer = { id ->
                                 val updated = servers.filterNot { it.id == id }
@@ -58,9 +65,29 @@ class MainActivity : ComponentActivity() {
                                 )
                                 prefs.upsertRecent(recent)
                                 recents = prefs.loadRecents()
-                                pendingPlay = Triple(server, path, title)
+                                pendingPlay = PlaybackTarget.Nas(server, path, title)
                                 navController.navigate("player")
-                            }
+                            },
+                            onPlayLocalMedia = { uriString, title ->
+                                val recent = RecentMedia(
+                                    serverId = LOCAL_SERVER_ID,
+                                    serverName = LOCAL_SERVER_NAME,
+                                    path = uriString,
+                                    title = title,
+                                )
+                                prefs.upsertRecent(recent)
+                                recents = prefs.loadRecents()
+                                pendingPlay = PlaybackTarget.Local(uriString, title)
+                                navController.navigate("player")
+                            },
+                            onDeleteRecent = { item ->
+                                prefs.removeRecent(item.serverId, item.path)
+                                recents = prefs.loadRecents()
+                            },
+                            onClearRecents = {
+                                prefs.clearRecents()
+                                recents = emptyList()
+                            },
                         )
                     }
                     composable("settings") {
@@ -79,10 +106,13 @@ class MainActivity : ComponentActivity() {
                             navController.popBackStack()
                         } else {
                             PlayerScreen(
-                                server = target.first,
-                                mediaPath = target.second,
-                                title = target.third,
+                                target = target,
                                 settings = settings,
+                                initialResumePositionMs = prefs.getPlaybackPosition(target.key),
+                                onSavePlaybackPosition = { posMs, durMs ->
+                                    prefs.savePlaybackPosition(target, posMs, durMs)
+                                    recents = prefs.loadRecents()
+                                },
                                 onSettingsChange = { updated ->
                                     settings = updated
                                     prefs.saveSettings(updated)

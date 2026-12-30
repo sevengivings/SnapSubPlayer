@@ -379,6 +379,10 @@ impl TimelineCache {
             .map(|e| (e.id, e.original.clone(), e.translated.clone()))
     }
 
+    pub fn covered_ranges(&self) -> Vec<(f64, f64)> {
+        self.covered.clone()
+    }
+
     pub fn entries(&self) -> &[SubtitleEntry] {
         &self.entries
     }
@@ -482,6 +486,75 @@ impl TimelineCache {
 
         self.entries.sort_by(|a, b| a.start.total_cmp(&b.start));
         self.mark_covered(0.0, max_end.max(1.0) + 3600.0);
+        self.entries.len()
+    }
+
+    pub fn load_partial_cache(
+        &mut self,
+        translated: Option<&[SrtCue]>,
+        original: Option<&[SrtCue]>,
+        covered_ranges: &[(f64, f64)],
+    ) -> usize {
+        self.entries.clear();
+        self.covered.clear();
+        self.next_id = 0;
+
+        let orig_cues = original.filter(|c| !c.is_empty());
+        let tr_cues = translated.filter(|c| !c.is_empty());
+
+        match (orig_cues, tr_cues) {
+            (Some(origs), maybe_trs) => {
+                for orig in origs {
+                    let matched_tr = maybe_trs.and_then(|trs| {
+                        trs.iter()
+                            .filter(|t| {
+                                let overlap = t.end.min(orig.end) - t.start.max(orig.start);
+                                overlap > 0.0 || (t.start - orig.start).abs() <= 0.5
+                            })
+                            .min_by(|a, b| {
+                                (a.start - orig.start)
+                                    .abs()
+                                    .total_cmp(&(b.start - orig.start).abs())
+                            })
+                            .map(|t| t.text.clone())
+                    });
+                    let id = self.next_id;
+                    self.next_id += 1;
+                    self.entries.push(SubtitleEntry {
+                        id,
+                        start: orig.start,
+                        end: orig.end.max(orig.start + 0.05),
+                        original: orig.text.clone(),
+                        translated: matched_tr,
+                        generation: 1,
+                        edited: false,
+                    });
+                }
+            }
+            (None, Some(trs)) => {
+                for tr in trs {
+                    let id = self.next_id;
+                    self.next_id += 1;
+                    self.entries.push(SubtitleEntry {
+                        id,
+                        start: tr.start,
+                        end: tr.end.max(tr.start + 0.05),
+                        original: tr.text.clone(),
+                        translated: Some(tr.text.clone()),
+                        generation: 1,
+                        edited: false,
+                    });
+                }
+            }
+            (None, None) => return 0,
+        }
+
+        self.entries.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for &(start, end) in covered_ranges {
+            if end > start {
+                self.mark_covered(start, end);
+            }
+        }
         self.entries.len()
     }
 }
@@ -652,16 +725,23 @@ pub fn discover_sidecar_srts(
     out
 }
 
-pub fn export_entries_to_srt(
+pub fn format_entries_to_srt(
     entries: &[SubtitleEntry],
-    path: &Path,
     use_translated: bool,
-) -> Result<usize> {
+    fallback_to_original: bool,
+) -> (String, usize) {
     let mut out = String::new();
     let mut count = 0usize;
     for entry in entries {
         let text = if use_translated {
-            entry.translated.as_deref().unwrap_or(&entry.original)
+            if fallback_to_original {
+                entry.translated.as_deref().unwrap_or(&entry.original)
+            } else {
+                match entry.translated.as_deref() {
+                    Some(t) => t,
+                    None => continue,
+                }
+            }
         } else {
             entry.original.as_str()
         };
@@ -676,6 +756,15 @@ pub fn export_entries_to_srt(
             format_srt_time(entry.end),
         ));
     }
+    (out, count)
+}
+
+pub fn export_entries_to_srt(
+    entries: &[SubtitleEntry],
+    path: &Path,
+    use_translated: bool,
+) -> Result<usize> {
+    let (out, count) = format_entries_to_srt(entries, use_translated, true);
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -1087,5 +1176,33 @@ mod tests {
         let id6 = cache.insert_segment(25.0, 26.0, "い。".into(), 1).unwrap();
         let none_match = find_bulk_edit_updates(cache.entries(), id5, "あ。", None, "あ。", Some("아."));
         assert!(none_match.iter().all(|(id, ..)| *id != id6));
+    }
+
+    #[test]
+    fn partial_cache_roundtrips_untranslated_and_exact_coverage() {
+        let mut cache = TimelineCache::new();
+        cache.mark_covered(0.0, 20.0);
+        let id1 = cache.insert_segment(1.0, 3.0, "こんにちは".into(), 1).unwrap();
+        let _id2 = cache.insert_segment(5.0, 7.0, "ありがとう".into(), 1).unwrap();
+        cache.set_translation(id1, "안녕하세요".into());
+
+        let (tr_only_srt, tr_count) = format_entries_to_srt(cache.entries(), true, false);
+        let (orig_srt, orig_count) = format_entries_to_srt(cache.entries(), false, true);
+        let covered = cache.covered_ranges();
+        assert_eq!(tr_count, 1);
+        assert_eq!(orig_count, 2);
+        assert_eq!(covered, vec![(0.0, 20.0)]);
+
+        let tr_cues = parse_srt_str(&tr_only_srt);
+        let orig_cues = parse_srt_str(&orig_srt);
+
+        let mut restored = TimelineCache::new();
+        let loaded = restored.load_partial_cache(Some(&tr_cues), Some(&orig_cues), &covered);
+        assert_eq!(loaded, 2);
+        assert!(restored.is_range_covered(0.0, 20.0));
+        assert!(!restored.is_range_covered(20.0, 40.0));
+        assert_eq!(restored.untranslated_count(), 1);
+        assert_eq!(restored.entries()[0].translated.as_deref(), Some("안녕하세요"));
+        assert!(restored.entries()[1].translated.is_none());
     }
 }

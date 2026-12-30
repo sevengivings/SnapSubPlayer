@@ -1,9 +1,11 @@
 package com.snapsub.android.audio
 
+import android.content.Context
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.net.Uri
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.nio.ByteBuffer
@@ -14,6 +16,7 @@ object AndroidAudioExtractor {
     const val TARGET_SAMPLE_RATE = 16_000
 
     suspend fun extractSamplePcm(
+        context: Context,
         url: String,
         startS: Double = 0.0,
         durationS: Double = 12.0,
@@ -22,7 +25,7 @@ object AndroidAudioExtractor {
         val collected = FloatArray(targetSamples)
         var written = 0
 
-        decodePcm16kMono(url = url, startS = startS, endS = startS + durationS) { chunk, _ ->
+        decodePcm16kMono(context = context, url = url, startS = startS, endS = startS + durationS) { chunk, _ ->
             val copy = minOf(chunk.size, targetSamples - written)
             if (copy > 0) {
                 System.arraycopy(chunk, 0, collected, written, copy)
@@ -35,6 +38,7 @@ object AndroidAudioExtractor {
     }
 
     suspend fun decodeWindows(
+        context: Context,
         url: String,
         startS: Double,
         windowS: Double = 4.0,
@@ -46,7 +50,7 @@ object AndroidAudioExtractor {
         var rolling = FloatArray(0)
         var rollingOffsetS = startS
 
-        decodePcm16kMono(url = url, startS = startS, endS = null) { chunk, _ ->
+        decodePcm16kMono(context = context, url = url, startS = startS, endS = null) { chunk, _ ->
             if (chunk.isNotEmpty()) {
                 val merged = FloatArray(rolling.size + chunk.size)
                 System.arraycopy(rolling, 0, merged, 0, rolling.size)
@@ -75,6 +79,7 @@ object AndroidAudioExtractor {
     }
 
     private suspend fun decodePcm16kMono(
+        context: Context,
         url: String,
         startS: Double,
         endS: Double?,
@@ -83,7 +88,11 @@ object AndroidAudioExtractor {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(url)
+            if (url.startsWith("content://")) {
+                extractor.setDataSource(context, Uri.parse(url), null)
+            } else {
+                extractor.setDataSource(url)
+            }
             var audioTrackIndex = -1
             var trackFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {

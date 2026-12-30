@@ -1,5 +1,9 @@
 package com.snapsub.android.ui
 
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,13 +22,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -48,18 +58,25 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.snapsub.android.data.LOCAL_SERVER_ID
 import com.snapsub.android.data.NasProtocol
 import com.snapsub.android.data.NasServer
 import com.snapsub.android.data.RecentMedia
+import com.snapsub.android.data.SubtitleCacheStore
+import com.snapsub.android.local.LocalVideoEntry
+import com.snapsub.android.local.LocalVideoStore
 import com.snapsub.android.nas.NasEntry
 import com.snapsub.android.nas.createNasClient
 import com.snapsub.android.nas.parentNasPath
+import com.snapsub.android.nativebridge.SrtExportResponse
 import com.snapsub.android.ui.theme.AccentBlue
 import com.snapsub.android.ui.theme.BgCard
 import com.snapsub.android.ui.theme.BgPanel
@@ -67,6 +84,8 @@ import com.snapsub.android.ui.theme.ErrRed
 import com.snapsub.android.ui.theme.OkGreen
 import com.snapsub.android.ui.theme.TextMuted
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,16 +94,121 @@ fun LibraryScreen(
     servers: List<NasServer>,
     recents: List<RecentMedia>,
     onAddServer: (NasServer) -> Unit,
+    onUpdateServer: (NasServer) -> Unit,
     onDeleteServer: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onPlayMedia: (server: NasServer, path: String, title: String) -> Unit,
+    onPlayLocalMedia: (uriString: String, title: String) -> Unit,
+    onDeleteRecent: (RecentMedia) -> Unit,
+    onClearRecents: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var activeServer by remember { mutableStateOf<NasServer?>(null) }
     var currentPath by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf<List<NasEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingServer by remember { mutableStateOf<NasServer?>(null) }
+    var showClearRecentsConfirm by remember { mutableStateOf(false) }
+    var exportTargetTitle by remember { mutableStateOf<String?>(null) }
+    var exportSnapshot by remember { mutableStateOf<SrtExportResponse?>(null) }
+    var exportNotice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+
+    val saveSrtPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/x-subrip")
+    ) { uri ->
+        val snap = exportSnapshot ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val content = snap.translatedSrt.ifBlank { snap.originalSrt }
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("파일 쓰기 스트림을 열지 못했습니다.")
+                }
+            }
+            exportNotice = res.fold(
+                onSuccess = { "선택한 위치에 SRT 저장 완료 (${snap.totalCues}줄)" to false },
+                onFailure = { "저장 실패: ${it.message}" to true },
+            )
+        }
+    }
+
+    LaunchedEffect(exportNotice) {
+        if (exportNotice != null) {
+            delay(4000L)
+            exportNotice = null
+        }
+    }
+
+    val visibleRecents = remember(recents, servers) {
+        recents.filter { it.serverId == LOCAL_SERVER_ID || servers.any { s -> s.id == it.serverId } }
+    }
+
+    var browsingLocalVideos by remember { mutableStateOf(false) }
+    var localVideos by remember { mutableStateOf<List<LocalVideoEntry>>(emptyList()) }
+    var localLoading by remember { mutableStateOf(false) }
+    var localPermissionDenied by remember { mutableStateOf(false) }
+    var localReloadTick by remember { mutableStateOf(0) }
+
+    BackHandler(enabled = browsingLocalVideos || activeServer != null) {
+        if (browsingLocalVideos) {
+            browsingLocalVideos = false
+        } else if (activeServer != null) {
+            val parent = parentNasPath(currentPath)
+            if (parent == null) {
+                activeServer = null
+                currentPath = ""
+            } else {
+                currentPath = parent
+            }
+        }
+    }
+
+    val openVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val title = LocalVideoStore.resolveDisplayName(context, uri)
+            onPlayLocalMedia(uri.toString(), title)
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        val granted = LocalVideoStore.hasReadPermission(context)
+        localPermissionDenied = !granted
+        browsingLocalVideos = true
+        if (granted) {
+            localReloadTick++
+        }
+    }
+
+    LaunchedEffect(browsingLocalVideos, localReloadTick) {
+        if (!browsingLocalVideos) return@LaunchedEffect
+        if (!LocalVideoStore.hasReadPermission(context)) {
+            localPermissionDenied = true
+            localVideos = emptyList()
+            localLoading = false
+            return@LaunchedEffect
+        }
+        localPermissionDenied = false
+        localLoading = true
+        localVideos = runCatching { LocalVideoStore.listDeviceVideos(context) }
+            .getOrDefault(emptyList())
+        localLoading = false
+    }
 
     LaunchedEffect(activeServer?.id, currentPath) {
         val srv = activeServer ?: return@LaunchedEffect
@@ -113,23 +237,40 @@ fun LibraryScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = BgPanel),
                 title = {
                     val srv = activeServer
-                    if (srv == null) {
-                        Text("SnapSubPlayer")
-                    } else {
-                        Column {
-                            Text(srv.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                text = if (currentPath.isEmpty()) "/" else "/$currentPath",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    when {
+                        browsingLocalVideos -> {
+                            Column {
+                                Text("기기 내 비디오", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "${localVideos.size}개",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                )
+                            }
+                        }
+                        srv == null -> {
+                            Text("SnapSubPlayer")
+                        }
+                        else -> {
+                            Column {
+                                Text(srv.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = if (currentPath.isEmpty()) "/" else "/$currentPath",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 },
                 navigationIcon = {
-                    if (activeServer != null) {
+                    if (browsingLocalVideos) {
+                        IconButton(onClick = { browsingLocalVideos = false }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
+                        }
+                    } else if (activeServer != null) {
                         IconButton(onClick = {
                             val parent = parentNasPath(currentPath)
                             if (parent == null) {
@@ -144,6 +285,11 @@ fun LibraryScreen(
                     }
                 },
                 actions = {
+                    if (browsingLocalVideos) {
+                        IconButton(onClick = { localReloadTick++ }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "새로고침")
+                        }
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "설정")
                     }
@@ -151,7 +297,7 @@ fun LibraryScreen(
             )
         },
         floatingActionButton = {
-            if (activeServer == null) {
+            if (activeServer == null && !browsingLocalVideos) {
                 FloatingActionButton(
                     onClick = { showAddDialog = true },
                     containerColor = AccentBlue,
@@ -162,7 +308,107 @@ fun LibraryScreen(
         }
     ) { padding ->
         val srv = activeServer
-        if (srv == null) {
+        if (browsingLocalVideos) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            ) {
+                when {
+                    localLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    localPermissionDenied -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("비디오 접근 권한이 필요합니다", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "기기 내 비디오 목록을 불러오려면 권한을 허용하거나, 아래 버튼으로 권한 없이 파일을 직접 선택하세요.",
+                                color = TextMuted,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = {
+                                    permissionLauncher.launch(LocalVideoStore.requiredReadPermission())
+                                }) {
+                                    Text("권한 요청")
+                                }
+                                TextButton(onClick = { openVideoPicker.launch(arrayOf("video/*")) }) {
+                                    Text("파일 직접 선택")
+                                }
+                            }
+                        }
+                    }
+                    localVideos.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("표시할 기기 비디오가 없습니다.", color = TextMuted)
+                            Button(onClick = { openVideoPicker.launch(arrayOf("video/*")) }) {
+                                Text("파일 직접 선택")
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(localVideos, key = { it.id }) { video ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = BgCard),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onPlayLocalMedia(video.uriString, video.name) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Filled.Movie, contentDescription = null, tint = OkGreen)
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                video.name,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            val mb = video.sizeBytes / (1024.0 * 1024.0)
+                                            val sizeLabel = if (mb >= 1024.0) {
+                                                "%.2f GiB".format(mb / 1024.0)
+                                            } else {
+                                                "%.1f MiB".format(mb)
+                                            }
+                                            val meta = buildString {
+                                                append(video.folder)
+                                                if (video.durationMs > 0L) {
+                                                    append(" · ")
+                                                    append(LocalVideoStore.formatDuration(video.durationMs))
+                                                }
+                                                append(" · ")
+                                                append(sizeLabel)
+                                            }
+                                            Text(meta, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                                        }
+                                    }
+                                }
+                            }
+                            item { Spacer(Modifier.height(24.dp)) }
+                        }
+                    }
+                }
+            }
+        } else if (srv == null) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -170,6 +416,76 @@ fun LibraryScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                item {
+                    Text(
+                        "기기 내 비디오",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = BgCard),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    if (LocalVideoStore.hasReadPermission(context)) {
+                                        localPermissionDenied = false
+                                        browsingLocalVideos = true
+                                        localReloadTick++
+                                    } else {
+                                        permissionLauncher.launch(LocalVideoStore.requiredReadPermission())
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = OkGreen)
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("기기 비디오 목록", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "갤러리/폴더 검색",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMuted,
+                                    )
+                                }
+                            }
+                        }
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = BgCard),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { openVideoPicker.launch(arrayOf("video/*")) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = AccentBlue)
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text("파일 직접 선택", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "권한 없이 열기",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     Text(
                         "NAS / 공유 폴더 (LAN · Tailscale)",
@@ -223,6 +539,9 @@ fun LibraryScreen(
                                     }
                                     Text(detail, style = MaterialTheme.typography.bodySmall, color = TextMuted)
                                 }
+                                IconButton(onClick = { editingServer = server }) {
+                                    Icon(Icons.Filled.Edit, contentDescription = "편집", tint = TextMuted)
+                                }
                                 IconButton(onClick = { onDeleteServer(server.id) }) {
                                     Icon(Icons.Filled.Delete, contentDescription = "삭제", tint = TextMuted)
                                 }
@@ -231,42 +550,73 @@ fun LibraryScreen(
                     }
                 }
 
-                if (recents.isNotEmpty()) {
+                if (exportNotice != null) {
+                    val (msg, isErr) = exportNotice!!
                     item {
-                        Text(
-                            "최근 재생",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
+                        Card(colors = CardDefaults.cardColors(containerColor = BgCard)) {
+                            Text(
+                                text = msg,
+                                color = if (isErr) ErrRed else OkGreen,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
                     }
-                    items(recents) { item ->
-                        val matchServer = servers.find { it.id == item.serverId }
-                        if (matchServer != null) {
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = BgCard),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onPlayMedia(matchServer, item.path, item.title) }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = OkGreen)
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            item.title,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            item.serverName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextMuted,
-                                        )
-                                    }
-                                }
+                }
+                if (visibleRecents.isNotEmpty()) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "최근 재생",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            TextButton(onClick = { showClearRecentsConfirm = true }) {
+                                Text("전체 지우기", color = TextMuted)
+                            }
+                        }
+                    }
+                    items(visibleRecents, key = { "${it.serverId}|${it.path}" }) { item ->
+                        val targetKey = if (item.serverId == LOCAL_SERVER_ID) {
+                            "local:${item.path}"
+                        } else {
+                            "nas:${item.serverId}:${item.path}"
+                        }
+                        val hasCachedSrt = remember(targetKey, recents) {
+                            SubtitleCacheStore.hasCache(context, targetKey)
+                        }
+                        val onExportClick: () -> Unit = {
+                            val snap = SubtitleCacheStore.loadAsExport(context, targetKey)
+                            if (snap != null) {
+                                exportTargetTitle = item.title
+                                exportSnapshot = snap
+                            } else {
+                                exportNotice = "저장된 캐시 자막이 없습니다." to true
+                            }
+                        }
+                        if (item.serverId == LOCAL_SERVER_ID) {
+                            RecentMediaCard(
+                                item = item,
+                                hasCachedSrt = hasCachedSrt,
+                                onExportSrt = onExportClick,
+                                onClick = { onPlayLocalMedia(item.path, item.title) },
+                                onDelete = { onDeleteRecent(item) },
+                            )
+                        } else {
+                            val matchServer = servers.find { it.id == item.serverId }
+                            if (matchServer != null) {
+                                RecentMediaCard(
+                                    item = item,
+                                    hasCachedSrt = hasCachedSrt,
+                                    onExportSrt = onExportClick,
+                                    onClick = { onPlayMedia(matchServer, item.path, item.title) },
+                                    onDelete = { onDeleteRecent(item) },
+                                )
                             }
                         }
                     }
@@ -378,8 +728,99 @@ fun LibraryScreen(
         }
     }
 
+    if (showClearRecentsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearRecentsConfirm = false },
+            containerColor = BgCard,
+            title = { Text("최근 재생 비우기") },
+            text = { Text("최근 재생 목록 ${visibleRecents.size}개를 모두 지울까요?") },
+            confirmButton = {
+                Button(onClick = {
+                    onClearRecents()
+                    showClearRecentsConfirm = false
+                }) {
+                    Text("지우기")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearRecentsConfirm = false }) {
+                    Text("취소")
+                }
+            },
+        )
+    }
+
+    if (exportSnapshot != null && exportTargetTitle != null) {
+        val snap = exportSnapshot!!
+        val title = exportTargetTitle!!
+        val stem = SubtitleCacheStore.sanitizeStem(title)
+        val hasDistinctPair = snap.translatedCues > 0 &&
+            snap.translatedSrt.isNotBlank() &&
+            snap.translatedSrt.trim() != snap.originalSrt.trim()
+        AlertDialog(
+            onDismissRequest = { exportTargetTitle = null; exportSnapshot = null },
+            containerColor = BgCard,
+            title = { Text("캐시된 SRT 내보내기") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("자막: 총 ${snap.totalCues}줄 (번역 ${snap.translatedCues}줄)", color = TextMuted)
+                    Text(
+                        text = if (hasDistinctPair) {
+                            "다운로드 저장 시 $stem.srt + $stem.${snap.sourceLang}.srt 페어로 저장됩니다."
+                        } else {
+                            "Download/SnapSubPlayer/ 폴더에 SRT 파일로 저장됩니다."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        exportTargetTitle = null
+                        val suggestedName = if (hasDistinctPair) {
+                            "$stem.srt"
+                        } else {
+                            "$stem.${snap.sourceLang}.srt"
+                        }
+                        saveSrtPicker.launch(suggestedName)
+                    }) {
+                        Text("위치 선택")
+                    }
+                    Button(onClick = {
+                        exportTargetTitle = null
+                        exportSnapshot = null
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    SubtitleCacheStore.exportToDownloads(context, title, snap)
+                                }
+                            }
+                            exportNotice = res.fold(
+                                onSuccess = { files ->
+                                    "Download/SnapSubPlayer/ 저장 완료: ${files.joinToString(", ")}" to false
+                                },
+                                onFailure = { "내보내기 실패: ${it.message}" to true },
+                            )
+                        }
+                    }) {
+                        Text("다운로드 저장")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { exportTargetTitle = null; exportSnapshot = null }) {
+                    Text("닫기")
+                }
+            },
+        )
+    }
+
     if (showAddDialog) {
-        AddNasServerDialog(
+        NasServerDialog(
+            initial = null,
             onDismiss = { showAddDialog = false },
             onConfirm = { server ->
                 onAddServer(server)
@@ -387,27 +828,98 @@ fun LibraryScreen(
             }
         )
     }
+
+    if (editingServer != null) {
+        NasServerDialog(
+            initial = editingServer,
+            onDismiss = { editingServer = null },
+            onConfirm = { server ->
+                onUpdateServer(server)
+                editingServer = null
+            }
+        )
+    }
 }
 
 @Composable
-private fun AddNasServerDialog(
+private fun RecentMediaCard(
+    item: RecentMedia,
+    hasCachedSrt: Boolean = false,
+    onExportSrt: (() -> Unit)? = null,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = BgCard),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = OkGreen)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    item.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (item.lastPositionMs >= 5_000L) {
+                        "${item.serverName} · ${LocalVideoStore.formatDuration(item.lastPositionMs)}"
+                    } else {
+                        item.serverName
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+            }
+            if (hasCachedSrt && onExportSrt != null) {
+                IconButton(onClick = onExportSrt) {
+                    Icon(
+                        Icons.Filled.Download,
+                        contentDescription = "SRT 내보내기",
+                        tint = OkGreen,
+                    )
+                }
+            }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "최근 재생에서 삭제",
+                    tint = TextMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NasServerDialog(
+    initial: NasServer?,
     onDismiss: () -> Unit,
     onConfirm: (NasServer) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var protocol by remember { mutableStateOf(NasProtocol.SMB) }
-    var host by remember { mutableStateOf("") }
-    var portText by remember { mutableStateOf("445") }
-    var share by remember { mutableStateOf("") }
-    var basePath by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var useHttps by remember { mutableStateOf(false) }
+    val isEditing = initial != null
+    var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var protocol by remember(initial?.id) { mutableStateOf(initial?.protocol ?: NasProtocol.SMB) }
+    var host by remember(initial?.id) { mutableStateOf(initial?.host.orEmpty()) }
+    var portText by remember(initial?.id) { mutableStateOf((initial?.port ?: 445).toString()) }
+    var share by remember(initial?.id) { mutableStateOf(initial?.share.orEmpty()) }
+    var basePath by remember(initial?.id) { mutableStateOf(initial?.basePath.orEmpty()) }
+    var username by remember(initial?.id) { mutableStateOf(initial?.username.orEmpty()) }
+    var password by remember(initial?.id) { mutableStateOf(initial?.password.orEmpty()) }
+    var useHttps by remember(initial?.id) { mutableStateOf(initial?.useHttps ?: false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = BgCard,
-        title = { Text("NAS / 공유 폴더 추가") },
+        title = { Text(if (isEditing) "NAS / 공유 폴더 편집" else "NAS / 공유 폴더 추가") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -509,6 +1021,7 @@ private fun AddNasServerDialog(
                     val port = portText.trim().toIntOrNull() ?: defaultPort
                     onConfirm(
                         NasServer(
+                            id = initial?.id ?: java.util.UUID.randomUUID().toString(),
                             name = name.trim().ifBlank { host.trim() },
                             protocol = protocol,
                             host = host.trim(),
@@ -517,12 +1030,13 @@ private fun AddNasServerDialog(
                             basePath = basePath.trim(),
                             username = username.trim(),
                             password = password,
+                            domain = initial?.domain.orEmpty(),
                             useHttps = useHttps,
                         )
                     )
                 }
             ) {
-                Text("추가")
+                Text(if (isEditing) "저장" else "추가")
             }
         },
         dismissButton = {

@@ -35,6 +35,7 @@ data class ApiTestResponse(
     val ok: Boolean,
     val message: String,
     val model: String? = null,
+    val models: List<String> = emptyList(),
 )
 
 @Serializable
@@ -52,6 +53,37 @@ data class ActiveSubtitleDto(
     val id: Long? = null,
     val original: String = "",
     val translated: String? = null,
+    @SerialName("total_cues") val totalCues: Int = 0,
+    @SerialName("translated_cues") val translatedCues: Int = 0,
+    @SerialName("pending_translations") val pendingTranslations: Int = 0,
+    @SerialName("translate_error") val translateError: String? = null,
+)
+
+@Serializable
+data class SrtExportResponse(
+    val ok: Boolean = false,
+    @SerialName("source_lang") val sourceLang: String = "ja",
+    @SerialName("total_cues") val totalCues: Int = 0,
+    @SerialName("translated_cues") val translatedCues: Int = 0,
+    @SerialName("translated_srt") val translatedSrt: String = "",
+    @SerialName("translated_only_srt") val translatedOnlySrt: String = "",
+    @SerialName("original_srt") val originalSrt: String = "",
+    val covered: List<List<Double>> = emptyList(),
+)
+
+@Serializable
+data class ProfileSummaryDto(
+    val name: String,
+    val terms: Int = 0,
+    val corrections: Int = 0,
+    val filters: Int = 0,
+)
+
+@Serializable
+data class ProfilesParseResponse(
+    val ok: Boolean = false,
+    val profiles: List<ProfileSummaryDto> = emptyList(),
+    val error: String? = null,
 )
 
 @Serializable
@@ -68,6 +100,8 @@ data class SessionInitPayload(
     @SerialName("api_model") val apiModel: String? = null,
     @SerialName("api_key") val apiKey: String? = null,
     @SerialName("context_terms") val contextTerms: List<String> = emptyList(),
+    @SerialName("profile_json") val profileJson: String? = null,
+    @SerialName("profile_name") val profileName: String? = null,
 )
 
 object SnapSubNative {
@@ -80,8 +114,16 @@ object SnapSubNative {
     external fun nativeDecompressGzip(srcPath: String, dstPath: String): Boolean
     external fun nativeDetectLanguage(tinylidPath: String, vadPath: String, pcm: FloatArray): String
     external fun nativeTestApiConnection(apiUrl: String, apiKey: String): String
+    external fun nativeParseProfilesSummaryJson(rawJson: String): String
     external fun nativeCreateSession(configJson: String): Long
     external fun nativeLoadSrtContent(handle: Long, translatedSrt: String, originalSrt: String): Int
+    external fun nativeLoadPartialCache(
+        handle: Long,
+        translatedSrt: String,
+        originalSrt: String,
+        coveredJson: String,
+    ): Int
+    external fun nativeExportSrtJson(handle: Long): String
     external fun nativeTranscribeWindow(
         handle: Long,
         pcm: FloatArray,
