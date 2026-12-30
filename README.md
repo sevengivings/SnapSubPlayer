@@ -5,6 +5,9 @@
 
 - **지원 플랫폼**: Windows 11 (x64) · macOS (Apple Silicon `arm64`, `13.0+`) · Android (폰/태블릿 `arm64-v8a`)
 - **주요 특징**: 원문+번역 동시 표시, 기존 `.srt` 자동 감지·재활용, SRT 파일 저장, 외부 OpenAI 호환 API 연결
+- **코덱 한계**:
+  - **Windows / macOS**: MP4 · MKV · AVI · WMV 등 대부분의 영상·음성 포맷 지원 (DRM 보호 영상 제외)
+  - **Android**: MP4 · MKV · WebM 등 표준 포맷(H.264/HEVC, AAC/MP3/Opus/FLAC) 지원 · **미지원/제한**: AVI · WMV · FLV 파일, DTS · TrueHD · WMA(일부 기기의 AC-3/E-AC-3) 음성, DRM 보호 영상
 
 <p align="center">
   <img src="docs/screenshots/macos-main.png" alt="SnapSubPlayer macOS 실행 화면" width="760" />
