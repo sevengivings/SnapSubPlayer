@@ -3002,7 +3002,7 @@ dependencies = [
 
 [[package]]
 name = "snapsub-android"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3016,7 +3016,7 @@ dependencies = [
 
 [[package]]
 name = "snapsub-core"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3030,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "snapsub-player"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",

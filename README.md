@@ -27,7 +27,7 @@
 4. 영상 파일을 열어 재생합니다.
 
 ### Android (폰 / 태블릿)
-1. GitHub Actions ([android.yml](.github/workflows/android.yml)) 아티팩트에서 `SnapSubPlayer-android-arm64-debug.apk`를 받아 설치합니다.
+1. 릴리스에서 `SnapSubPlayer-v<버전>-android-arm64-debug.apk` (또는 서명된 `.apk`)를 받아 설치합니다.
 2. 상단 **설정(⚙)**에서:
    - **음성 언어**를 고릅니다 (기본 `자동 감지`, 동아시아 언어 우선 정렬)
    - 번역이 필요하면 **외부 / Tailscale 번역 API** 주소(`llama-server`, Ollama 등)를 입력하고 **연결 테스트**를 누릅니다 (여러 모델이 있으면 팝업에서 선택).
@@ -163,7 +163,7 @@ cd android && gradle assembleDebug
 ### GitHub Actions
 - **CI** ([ci.yml](.github/workflows/ci.yml)): `main` 푸시 및 PR마다 `windows-latest` 테스트와 `macos-latest` (Apple Silicon) 테스트·릴리스 빌드·`.app`/`.dmg` 패키징을 자동 검증합니다.
 - **Android Build** ([android.yml](.github/workflows/android.yml)): `crates/**` / `android/**` 변경 시 (또는 수동 `workflow_dispatch`) `SnapSubPlayer-android-arm64-debug.apk` 아티팩트를 생성합니다.
-- **Release** ([release.yml](.github/workflows/release.yml)): `v*` 태그를 푸시하면 Windows x64 `.zip` + macOS arm64 `.dmg`/`.zip` 및 `.sha256`을 병렬 빌드해 GitHub Release에 업로드합니다 (`workflow_dispatch` 지원).
+- **Release** ([release.yml](.github/workflows/release.yml)): `v*` 태그를 푸시하면 Windows x64 `.zip` + macOS arm64 `.dmg`/`.zip` + Android arm64 `.apk` 및 `.sha256`을 병렬 빌드해 GitHub Release에 업로드합니다 (`workflow_dispatch` 지원).
 
 ```powershell
 git tag v0.2.0
