@@ -6,6 +6,10 @@
 - **지원 플랫폼**: Windows 11 (x64) · macOS (Apple Silicon `arm64`, `13.0+`) · Android (폰/태블릿 `arm64-v8a`)
 - **주요 특징**: 원문+번역 동시 표시, 기존 `.srt` 자동 감지·재활용, SRT 파일 저장, 외부 OpenAI 호환 API 연결
 
+<p align="center">
+  <img src="docs/screenshots/macos-main.png" alt="SnapSubPlayer macOS 실행 화면" width="760" />
+</p>
+
 ---
 
 ## 빠른 시작
