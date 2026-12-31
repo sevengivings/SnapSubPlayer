@@ -168,8 +168,8 @@ cd android && gradle assembleDebug
 `dist\SnapSubPlayer-v<버전>-win-x64.zip` / `dist/SnapSubPlayer-v<버전>-macos-arm64.dmg`·`.zip`과 `.sha256` 체크섬 파일이 생성됩니다. 개인 설정(`settings.json`), 용어집(`config/`), `runtime/`, `models/`, `*.srt`는 포함되지 않습니다.
 
 ### GitHub Actions
-- **CI** ([ci.yml](.github/workflows/ci.yml)): `main` 푸시 및 PR마다 `windows-latest` 테스트와 `macos-latest` (Apple Silicon) 테스트·릴리스 빌드·`.app`/`.dmg` 패키징을 자동 검증합니다.
-- **Android Build** ([android.yml](.github/workflows/android.yml)): `crates/**` / `android/**` 변경 시 (또는 수동 `workflow_dispatch`) `SnapSubPlayer-android-arm64-debug.apk` 아티팩트를 생성합니다.
+- **CI** ([ci.yml](.github/workflows/ci.yml)): 수동 실행(`workflow_dispatch`) 시 `windows-latest` 테스트와 `macos-latest` (Apple Silicon) 테스트·릴리스 빌드·`.app`/`.dmg` 패키징을 검증합니다.
+- **Android Build** ([android.yml](.github/workflows/android.yml)): 수동 실행(`workflow_dispatch`) 시 `SnapSubPlayer-android-arm64-debug.apk` 아티팩트를 생성합니다.
 - **Release** ([release.yml](.github/workflows/release.yml)): `v*` 태그를 푸시하면 Windows x64 `.zip` + macOS arm64 `.dmg`/`.zip` + Android arm64 `.apk` 및 `.sha256`을 병렬 빌드해 GitHub Release에 업로드합니다 (`workflow_dispatch` 지원).
 
 ```powershell

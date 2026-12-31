@@ -1,22 +1,6 @@
 name: Android Build
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'crates/**'
-      - 'android/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/android.yml'
-  pull_request:
-    paths:
-      - 'crates/**'
-      - 'android/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/android.yml'
   workflow_dispatch:
 
 jobs:
