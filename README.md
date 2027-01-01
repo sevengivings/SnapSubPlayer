@@ -34,7 +34,7 @@
 4. 영상 파일을 열어 재생합니다.
 
 ### Android (폰 / 태블릿)
-1. 릴리스에서 `SnapSubPlayer-v<버전>-android-arm64-debug.apk` (또는 서명된 `.apk`)를 받아 설치합니다.
+1. 릴리스에서 `SnapSubPlayer-v<버전>-android-arm64.apk`를 받아 설치합니다.
 2. 상단 **설정(⚙)**에서:
    - **음성 언어**를 고릅니다 (기본 `자동 감지`, 동아시아 언어 우선 정렬)
    - 번역이 필요하면 **외부 / Tailscale 번역 API** 주소(`llama-server`, Ollama 등)를 입력하고 **연결 테스트**를 누릅니다 (여러 모델이 있으면 팝업에서 선택).
@@ -52,7 +52,7 @@
    - Quest를 PC/Mac에 USB-C 데이터 케이블로 연결하고, 헤드셋 안에 뜨는 **USB 디버깅 허용** 팝업에서 **허용**("항상 허용" 권장)을 선택합니다.
    - 아래 명령 또는 SideQuest / Meta Quest Developer Hub로 설치합니다:
      ```bash
-     adb install -r SnapSubPlayer-v<버전>-android-arm64-debug.apk
+     adb install -r SnapSubPlayer-v<버전>-android-arm64.apk
      ```
 3. **실행 및 VR 시청**
    - Quest **앱 라이브러리 → 오른쪽 상단 필터 → 알 수 없는 출처(Unknown Sources)**에서 **SnapSubPlayer**를 실행합니다.
@@ -206,7 +206,7 @@ cd android && gradle assembleDebug
 ### GitHub Actions
 - **CI** ([ci.yml](.github/workflows/ci.yml)): 수동 실행(`workflow_dispatch`) 시 `windows-latest` 테스트와 `macos-latest` (Apple Silicon) 테스트·릴리스 빌드·`.app`/`.dmg` 패키징을 검증합니다.
 - **Android Build** ([android.yml](.github/workflows/android.yml)): 수동 실행(`workflow_dispatch`) 시 `SnapSubPlayer-android-arm64-debug.apk` 아티팩트를 생성합니다.
-- **Release** ([release.yml](.github/workflows/release.yml)): `v*` 태그를 푸시하면 Windows x64 `.zip` + macOS arm64 `.dmg`/`.zip` + Android arm64 `.apk` 및 `.sha256`을 병렬 빌드해 GitHub Release에 업로드합니다 (`workflow_dispatch` 지원).
+- **Release** ([release.yml](.github/workflows/release.yml)): `v*` 태그를 푸시하면 Windows x64 `.zip` + macOS arm64 `.dmg`/`.zip` + Android arm64 `.apk` 및 `.sha256`을 병렬 빌드해 GitHub Release에 업로드합니다. `android-v*` 태그를 푸시하면 서명된 Android / Meta Quest `.apk`만 빌드·게시하며 기존 데스크톱 `Latest` 릴리스는 유지합니다 (`workflow_dispatch` 지원).
 
 ```powershell
 git tag v0.2.0
