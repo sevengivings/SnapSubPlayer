@@ -150,6 +150,11 @@ object SubtitleCacheStore {
         return SubtitleCacheSummary(count, total)
     }
 
+    fun delete(context: Context, targetKey: String): Boolean {
+        val dir = entryDir(context, targetKey)
+        return if (dir.exists()) dir.deleteRecursively() else false
+    }
+
     fun clearAll(context: Context) {
         val root = File(context.filesDir, "subtitles")
         if (root.exists()) {

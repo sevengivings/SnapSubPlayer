@@ -22,6 +22,11 @@ object VrNativeBridge {
     const val FILTER_SHARP = 2
     const val FILTER_COUNT = 3
 
+    const val SUB_EYE_BOTH = 0
+    const val SUB_EYE_RIGHT = 1
+    const val SUB_EYE_LEFT = 2
+    const val SUB_EYE_COUNT = 3
+
     const val ACTION_PLAY_PAUSE = 1
     const val ACTION_EXIT = 2
     const val ACTION_CYCLE_MODE = 3
@@ -33,6 +38,7 @@ object VrNativeBridge {
     const val ACTION_OSC_OPENED = 10
     const val ACTION_XR_QUIT = 11
     const val ACTION_CYCLE_STEREO = 12
+    const val ACTION_HAND_HINT = 13
 
     init {
         System.loadLibrary("snapsub_vr")
@@ -63,11 +69,24 @@ object VrNativeBridge {
         else -> "화질: 부드럽게"
     }
 
+    fun subEyeModeLabel(mode: Int): String = when (mode) {
+        SUB_EYE_RIGHT -> "자막: 오른눈"
+        SUB_EYE_LEFT -> "자막: 왼눈"
+        else -> "자막: 양안"
+    }
+
     external fun nativeStart(activity: VrPlayerActivity): Long
     external fun nativeStop(handle: Long)
     external fun nativeSetDirectVideoReady(handle: Long, ready: Boolean, width: Int, height: Int)
     external fun nativeIsDirectCompositorSupported(handle: Long): Boolean
     external fun nativeUpdateSubBitmap(
+        handle: Long,
+        rgbaBuffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        visible: Boolean,
+    )
+    external fun nativeUpdateToastBitmap(
         handle: Long,
         rgbaBuffer: ByteBuffer,
         width: Int,
@@ -90,5 +109,6 @@ object VrNativeBridge {
         headFollow: Boolean,
     )
     external fun nativeSetQualityFilter(handle: Long, filterMode: Int)
+    external fun nativeSetSubEyeMode(handle: Long, eyeMode: Int)
     external fun nativeRecenter(handle: Long)
 }

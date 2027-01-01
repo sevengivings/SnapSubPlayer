@@ -86,6 +86,9 @@ class PlaybackSubtitleCoordinator(
     @Volatile
     private var lookaheadCursorS: Double = -1.0
 
+    @Volatile
+    private var cacheDiscarded: Boolean = false
+
     private var lookaheadJob: Job? = null
     private var seekDebounceJob: Job? = null
     private var overlayPollJob: Job? = null
@@ -181,10 +184,16 @@ class PlaybackSubtitleCoordinator(
                             statusText = "언어 자동 감지 중...",
                             downloadProgress = null,
                         )
-                        val sample = runCatching {
-                            AndroidAudioExtractor.extractSamplePcm(context, sourceUrl, 0.0, 12.0)
-                        }.getOrDefault(FloatArray(0))
-                        if (sample.size >= AndroidAudioExtractor.TARGET_SAMPLE_RATE) {
+                        val sampleOffsets = listOf(0.0, 60.0, 180.0)
+                        var bestLang: String? = null
+                        var bestConfidence = 0f
+                        for ((idx, offsetS) in sampleOffsets.withIndex()) {
+                            val sample = runCatching {
+                                AndroidAudioExtractor.extractSamplePcm(context, sourceUrl, offsetS, 15.0)
+                            }.getOrDefault(FloatArray(0))
+                            if (sample.size < AndroidAudioExtractor.TARGET_SAMPLE_RATE) {
+                                if (idx > 0) break else continue
+                            }
                             val rawDetect = SnapSubNative.nativeDetectLanguage(
                                 lidFile.absolutePath,
                                 vadFile!!.absolutePath,
@@ -193,13 +202,29 @@ class PlaybackSubtitleCoordinator(
                             val parsed = runCatching {
                                 json.decodeFromString<DetectLangResponse>(rawDetect)
                             }.getOrNull()
-                            parsed?.lang ?: "ja"
-                        } else {
-                            "ja"
+                            if (parsed?.ok == true && !parsed.lang.isNullOrBlank()) {
+                                if (parsed.confidence > bestConfidence) {
+                                    bestConfidence = parsed.confidence
+                                    bestLang = parsed.lang
+                                }
+                                if (parsed.confidence >= 0.65f) {
+                                    break
+                                }
+                            }
                         }
+                        if (bestLang != null && bestConfidence >= 0.45f) bestLang else "ja"
                     }
                     else -> currentSettings.lang
                 }
+
+                val usableCache = if (cachedSub != null) {
+                    if (isSameLanguage(cachedSub.sourceLang, sourceLang)) {
+                        cachedSub
+                    } else {
+                        runCatching { SubtitleCacheStore.delete(context, target.key) }
+                        null
+                    }
+                } else null
 
                 val sameLanguage = isSameLanguage(sourceLang, currentSettings.targetLang)
                 val useTranslator = currentSettings.translateEnabled &&
@@ -271,12 +296,12 @@ class PlaybackSubtitleCoordinator(
                         },
                     )
                 } else {
-                    val restoredCount = if (cachedSub != null) {
+                    val restoredCount = if (usableCache != null) {
                         SnapSubNative.nativeLoadPartialCache(
                             handle,
-                            cachedSub.translatedSrt,
-                            cachedSub.originalSrt,
-                            cachedSub.coveredJson,
+                            usableCache.translatedSrt,
+                            usableCache.originalSrt,
+                            usableCache.coveredJson,
                         )
                     } else 0
                     val restoredTranslated = if (restoredCount > 0) {
@@ -294,7 +319,7 @@ class PlaybackSubtitleCoordinator(
                         hasTranslator = useTranslator,
                         restoredTranslatedCues = restoredTranslated,
                         statusText = if (restoredCount > 0) {
-                            "캐시 자막 복원됨 (${restoredCount}줄)"
+                            "캐시 자막 복원됨 ($sourceLang · ${restoredCount}줄)"
                         } else {
                             "초기 자막 생성 중 ($sourceLang)..."
                         },
@@ -555,9 +580,14 @@ class PlaybackSubtitleCoordinator(
         Triple(trContent, origContent, origLang)
     }
 
+    fun discardCachedSubtitles() {
+        cacheDiscarded = true
+        runCatching { SubtitleCacheStore.delete(context, target.key) }
+    }
+
     fun flushCacheNow() {
         val handle = nativeHandle.get()
-        if (handle == 0L || usingSidecar) return
+        if (handle == 0L || usingSidecar || cacheDiscarded) return
         scope.launch {
             saveCacheNow(handle)
         }
@@ -583,7 +613,7 @@ class PlaybackSubtitleCoordinator(
     }
 
     private fun saveCacheNow(handle: Long) {
-        if (handle == 0L || usingSidecar) return
+        if (handle == 0L || usingSidecar || cacheDiscarded) return
         val export = runCatching {
             val raw = SnapSubNative.nativeExportSrtJson(handle)
             json.decodeFromString<SrtExportResponse>(raw)

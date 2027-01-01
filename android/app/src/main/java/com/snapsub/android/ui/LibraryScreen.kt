@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SubtitlesOff
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -115,9 +116,12 @@ fun LibraryScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var editingServer by remember { mutableStateOf<NasServer?>(null) }
     var showClearRecentsConfirm by remember { mutableStateOf(false) }
+    var exportTargetKey by remember { mutableStateOf<String?>(null) }
     var exportTargetTitle by remember { mutableStateOf<String?>(null) }
     var exportSnapshot by remember { mutableStateOf<SrtExportResponse?>(null) }
     var exportNotice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var cacheVersion by remember { mutableStateOf(0) }
+    var pendingDeleteCache by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
     val saveSrtPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/x-subrip")
@@ -598,23 +602,34 @@ fun LibraryScreen(
                         } else {
                             "nas:${item.serverId}:${item.path}"
                         }
-                        val hasCachedSrt = remember(targetKey, recents) {
+                        val hasCachedSrt = remember(targetKey, recents, cacheVersion) {
                             SubtitleCacheStore.hasCache(context, targetKey)
                         }
                         val onExportClick: () -> Unit = {
                             val snap = SubtitleCacheStore.loadAsExport(context, targetKey)
                             if (snap != null) {
+                                exportTargetKey = targetKey
                                 exportTargetTitle = item.title
                                 exportSnapshot = snap
                             } else {
                                 exportNotice = "저장된 캐시 자막이 없습니다." to true
                             }
                         }
+                        val onDeleteCacheClick: () -> Unit = {
+                            val snap = SubtitleCacheStore.loadAsExport(context, targetKey)
+                            val detail = if (snap != null) {
+                                "인식 언어: ${snap.sourceLang} · 총 ${snap.totalCues}줄 (번역 ${snap.translatedCues}줄)"
+                            } else {
+                                "저장된 자막 캐시"
+                            }
+                            pendingDeleteCache = Triple(targetKey, item.title, detail)
+                        }
                         if (item.serverId == LOCAL_SERVER_ID) {
                             RecentMediaCard(
                                 item = item,
                                 hasCachedSrt = hasCachedSrt,
                                 onExportSrt = onExportClick,
+                                onDeleteCache = onDeleteCacheClick,
                                 onClick = { onPlayLocalMedia(item.path, item.title) },
                                 onDelete = { onDeleteRecent(item) },
                             )
@@ -625,6 +640,7 @@ fun LibraryScreen(
                                     item = item,
                                     hasCachedSrt = hasCachedSrt,
                                     onExportSrt = onExportClick,
+                                    onDeleteCache = onDeleteCacheClick,
                                     onClick = { onPlayMedia(matchServer, item.path, item.title) },
                                     onDelete = { onDeleteRecent(item) },
                                 )
@@ -739,6 +755,41 @@ fun LibraryScreen(
         }
     }
 
+    if (pendingDeleteCache != null) {
+        val (keyToDelete, cacheTitle, cacheDetail) = pendingDeleteCache!!
+        AlertDialog(
+            onDismissRequest = { pendingDeleteCache = null },
+            containerColor = BgCard,
+            title = { Text("자막 캐시 삭제") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(cacheTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(cacheDetail, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                    Text(
+                        "이 영상의 저장된 자막 캐시만 삭제할까요? 다음 재생 시 새로 인식합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    SubtitleCacheStore.delete(context, keyToDelete)
+                    cacheVersion++
+                    pendingDeleteCache = null
+                    exportNotice = "이 영상의 캐시 자막을 삭제했습니다." to false
+                }) {
+                    Text("삭제")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteCache = null }) {
+                    Text("취소")
+                }
+            },
+        )
+    }
+
     if (showClearRecentsConfirm) {
         AlertDialog(
             onDismissRequest = { showClearRecentsConfirm = false },
@@ -769,13 +820,13 @@ fun LibraryScreen(
             snap.translatedSrt.isNotBlank() &&
             snap.translatedSrt.trim() != snap.originalSrt.trim()
         AlertDialog(
-            onDismissRequest = { exportTargetTitle = null; exportSnapshot = null },
+            onDismissRequest = { exportTargetKey = null; exportTargetTitle = null; exportSnapshot = null },
             containerColor = BgCard,
             title = { Text("캐시된 SRT 내보내기") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("자막: 총 ${snap.totalCues}줄 (번역 ${snap.translatedCues}줄)", color = TextMuted)
+                    Text("인식 언어: ${snap.sourceLang} · 총 ${snap.totalCues}줄 (번역 ${snap.translatedCues}줄)", color = TextMuted)
                     Text(
                         text = if (hasDistinctPair) {
                             "다운로드 저장 시 $stem.srt + $stem.${snap.sourceLang}.srt 페어로 저장됩니다."
@@ -790,6 +841,7 @@ fun LibraryScreen(
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = {
+                        exportTargetKey = null
                         exportTargetTitle = null
                         val suggestedName = if (hasDistinctPair) {
                             "$stem.srt"
@@ -801,6 +853,7 @@ fun LibraryScreen(
                         Text("위치 선택")
                     }
                     Button(onClick = {
+                        exportTargetKey = null
                         exportTargetTitle = null
                         exportSnapshot = null
                         scope.launch {
@@ -822,8 +875,23 @@ fun LibraryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { exportTargetTitle = null; exportSnapshot = null }) {
-                    Text("닫기")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val keyToDelete = exportTargetKey
+                    if (keyToDelete != null) {
+                        TextButton(onClick = {
+                            SubtitleCacheStore.delete(context, keyToDelete)
+                            cacheVersion++
+                            exportTargetKey = null
+                            exportTargetTitle = null
+                            exportSnapshot = null
+                            exportNotice = "이 영상의 캐시 자막을 삭제했습니다." to false
+                        }) {
+                            Text("캐시 삭제", color = ErrRed)
+                        }
+                    }
+                    TextButton(onClick = { exportTargetKey = null; exportTargetTitle = null; exportSnapshot = null }) {
+                        Text("닫기")
+                    }
                 }
             },
         )
@@ -857,6 +925,7 @@ private fun RecentMediaCard(
     item: RecentMedia,
     hasCachedSrt: Boolean = false,
     onExportSrt: (() -> Unit)? = null,
+    onDeleteCache: (() -> Unit)? = null,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -896,6 +965,15 @@ private fun RecentMediaCard(
                         Icons.Filled.Download,
                         contentDescription = "SRT 내보내기",
                         tint = OkGreen,
+                    )
+                }
+            }
+            if (hasCachedSrt && onDeleteCache != null) {
+                IconButton(onClick = onDeleteCache) {
+                    Icon(
+                        Icons.Filled.SubtitlesOff,
+                        contentDescription = "자막 캐시 삭제",
+                        tint = ErrRed.copy(alpha = 0.85f),
                     )
                 }
             }

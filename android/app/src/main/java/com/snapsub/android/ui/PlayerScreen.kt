@@ -782,7 +782,7 @@ fun PlayerScreen(
                         Text("아직 내보낼 자막이 없습니다. 잠시 후 다시 시도해 주세요.", color = TextMuted)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("현재 생성된 자막: 총 ${snap.totalCues}줄 (번역 ${snap.translatedCues}줄)")
+                            Text("인식 언어: ${snap.sourceLang} · 총 ${snap.totalCues}줄 (번역 ${snap.translatedCues}줄)")
                             Text(
                                 text = if (hasDistinctPair) {
                                     "다운로드 저장 시 $stem.srt + $stem.${snap.sourceLang}.srt 페어로 저장됩니다."
@@ -837,8 +837,24 @@ fun PlayerScreen(
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showExportDialog = false }) {
-                        Text("닫기")
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val canDeleteCache = !uiState.usingSidecarSrt && (
+                            (snap != null && snap.totalCues > 0) ||
+                                SubtitleCacheStore.hasCache(context, target.key)
+                            )
+                        if (canDeleteCache) {
+                            TextButton(onClick = {
+                                showExportDialog = false
+                                coordinator.discardCachedSubtitles()
+                                exportFeedback = "이 영상의 캐시 자막을 삭제했습니다. 다시 열면 새로 인식합니다."
+                                exportIsError = false
+                            }) {
+                                Text("캐시 삭제", color = ErrRed)
+                            }
+                        }
+                        TextButton(onClick = { showExportDialog = false }) {
+                            Text("닫기")
+                        }
                     }
                 },
             )

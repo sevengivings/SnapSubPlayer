@@ -31,6 +31,7 @@ class VrPlayerActivity : ComponentActivity() {
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var subtitleRenderer: VrSubtitleRenderer
     private lateinit var oscRenderer: VrOscRenderer
+    private lateinit var toastRenderer: VrToastRenderer
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -47,10 +48,15 @@ class VrPlayerActivity : ComponentActivity() {
     private var subPitchDeg: Float = -18.0f
     private var headFollow: Boolean = false
     private var qualityFilter: Int = VrNativeBridge.FILTER_SHARP
+    private var subEyeMode: Int = VrNativeBridge.SUB_EYE_BOTH
 
     private var oscVisible: Boolean = true
     private var oscOpenedManually: Boolean = false
     private var oscAutoHideAtMs: Long = 0L
+    private var toastTitle: String = ""
+    private var toastHelp: String = ""
+    private var toastVisible: Boolean = false
+    private var toastHideAtMs: Long = 0L
     private var cursorHit: Boolean = false
     private var cursorU: Float = -1f
     private var cursorV: Float = -1f
@@ -87,9 +93,11 @@ class VrPlayerActivity : ComponentActivity() {
         subPitchDeg = settings.vrSubPitchDeg.coerceIn(-35f, 10f)
         headFollow = settings.vrHeadFollow
         qualityFilter = settings.vrQualityFilter.coerceIn(0, VrNativeBridge.FILTER_COUNT - 1)
+        subEyeMode = settings.vrSubEyeMode.coerceIn(0, VrNativeBridge.SUB_EYE_COUNT - 1)
 
         subtitleRenderer = VrSubtitleRenderer()
         oscRenderer = VrOscRenderer()
+        toastRenderer = VrToastRenderer()
 
         exoPlayer = ExoPlayer.Builder(this).build().apply {
             playWhenReady = false
@@ -141,6 +149,7 @@ class VrPlayerActivity : ComponentActivity() {
         }
         pushDisplayConfig()
         VrNativeBridge.nativeSetQualityFilter(vrHandle, qualityFilter)
+        VrNativeBridge.nativeSetSubEyeMode(vrHandle, subEyeMode)
         VrNativeBridge.nativeSetOscVisible(vrHandle, oscVisible)
         pushSubtitleUpdate()
         pushOscUpdate()
@@ -207,6 +216,11 @@ class VrPlayerActivity : ComponentActivity() {
                     setOscVisible(false, manual = false)
                 }
 
+                if (toastVisible && System.currentTimeMillis() >= toastHideAtMs) {
+                    toastVisible = false
+                    pushToastUpdate()
+                }
+
                 coordinator.updatePlaybackPosition(exoPlayer.currentPosition / 1000.0)
                 pushSubtitleUpdate()
                 if (oscVisible) {
@@ -246,6 +260,7 @@ class VrPlayerActivity : ComponentActivity() {
             vrSubPitchDeg = subPitchDeg,
             vrHeadFollow = headFollow,
             vrQualityFilter = qualityFilter,
+            vrSubEyeMode = subEyeMode,
         )
         prefs.saveSettings(settings)
     }
@@ -289,6 +304,29 @@ class VrPlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun showHandToast(title: String, help: String, durationMs: Long) {
+        toastTitle = title
+        toastHelp = help
+        toastVisible = true
+        toastHideAtMs = System.currentTimeMillis() + durationMs
+        pushToastUpdate()
+    }
+
+    private fun pushToastUpdate() {
+        val h = vrHandle
+        if (h == 0L || !::toastRenderer.isInitialized) return
+        val changed = toastRenderer.renderIfChanged(toastTitle, toastHelp, toastVisible)
+        if (changed || !toastVisible) {
+            VrNativeBridge.nativeUpdateToastBitmap(
+                h,
+                toastRenderer.pixelBuffer,
+                VrToastRenderer.WIDTH,
+                VrToastRenderer.HEIGHT,
+                toastVisible,
+            )
+        }
+    }
+
     private fun pushOscUpdate() {
         val h = vrHandle
         if (h == 0L) return
@@ -318,6 +356,7 @@ class VrPlayerActivity : ComponentActivity() {
                 seekPreviewFraction = seekPreviewFraction,
                 directHqActive = shouldUseDirectSurface(projectionType),
                 qualityFilter = qualityFilter,
+                subEyeMode = subEyeMode,
             )
         )
         if (changed) {
@@ -448,6 +487,11 @@ class VrPlayerActivity : ComponentActivity() {
                 if (vrHandle != 0L) VrNativeBridge.nativeSetQualityFilter(vrHandle, qualityFilter)
                 persistVrSettings()
             }
+            VrOscRenderer.BTN_SUB_EYE -> {
+                subEyeMode = (subEyeMode + 1) % VrNativeBridge.SUB_EYE_COUNT
+                if (vrHandle != 0L) VrNativeBridge.nativeSetSubEyeMode(vrHandle, subEyeMode)
+                persistVrSettings()
+            }
             VrOscRenderer.BTN_BILINGUAL -> {
                 coordinator.toggleBilingual()
                 settings = settings.copy(bilingual = !settings.bilingual)
@@ -528,6 +572,18 @@ class VrPlayerActivity : ComponentActivity() {
                         bypassInitialWait = true
                     }
                     setOscVisible(true, manual = true)
+                }
+                VrNativeBridge.ACTION_HAND_HINT -> {
+                    when (value.toInt()) {
+                        1 -> showHandToast("⏩ +60초 탐색", "오른손 엄지+검지 잡고 좌/우 이동: -60초/+60초 탐색", 2200L)
+                        -1 -> showHandToast("⏪ -60초 탐색", "오른손 엄지+검지 잡고 좌/우 이동: -60초/+60초 탐색", 2200L)
+                        2 -> {
+                            val label = if (exoPlayer.playWhenReady) "▶ 재생" else "⏸ 일시정지"
+                            showHandToast(label, "오른손 엄지+중지 잡기: 재생/일시정지", 2200L)
+                        }
+                        3 -> showHandToast("✋ 화면 이동 중", "오른손 엄지+중지 잡고 이동: 화면 이동", 6000L)
+                        4 -> showHandToast("✋ 화면 이동", "오른손 엄지+중지 잡고 이동: 화면 이동", 1200L)
+                    }
                 }
             }
         }
@@ -639,6 +695,9 @@ class VrPlayerActivity : ComponentActivity() {
         }
         if (::oscRenderer.isInitialized) {
             oscRenderer.release()
+        }
+        if (::toastRenderer.isInitialized) {
+            toastRenderer.release()
         }
         super.onDestroy()
     }

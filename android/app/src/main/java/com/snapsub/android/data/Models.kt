@@ -84,6 +84,7 @@ data class PlayerSettings(
     val vrSubPitchDeg: Float = -18.0f,
     val vrHeadFollow: Boolean = false,
     val vrQualityFilter: Int = 2,
+    val vrSubEyeMode: Int = 0,
 )
 
 fun styleLabelKo(style: String): String = when (style) {

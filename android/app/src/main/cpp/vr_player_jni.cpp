@@ -35,11 +35,18 @@ constexpr int32_t kSubQuadWidth = 1280;
 constexpr int32_t kSubQuadHeight = 280;
 constexpr int32_t kOscQuadWidth = 1280;
 constexpr int32_t kOscQuadHeight = 480;
+constexpr int32_t kToastQuadWidth = 960;
+constexpr int32_t kToastQuadHeight = 140;
 
 constexpr float kOscDistanceM = 1.9f;
 constexpr float kOscPitchDeg = -14.0f;
 constexpr float kOscWidthM = 1.55f;
 constexpr float kOscHeightM = kOscWidthM * (static_cast<float>(kOscQuadHeight) / static_cast<float>(kOscQuadWidth));
+
+constexpr float kToastDistanceM = 2.2f;
+constexpr float kToastPitchDeg = 10.0f;
+constexpr float kToastWidthM = 1.05f;
+constexpr float kToastHeightM = kToastWidthM * (static_cast<float>(kToastQuadHeight) / static_cast<float>(kToastQuadWidth));
 
 constexpr float kMinSubDistM = 1.5f;
 constexpr float kMaxSubDistM = 8.0f;
@@ -60,6 +67,7 @@ constexpr int kActionToggleBilingual = 9;
 constexpr int kActionOscOpened = 10;
 constexpr int kActionXrQuit = 11;
 constexpr int kActionCycleStereo = 12;
+constexpr int kActionHandHint = 13;
 
 struct Quat {
     float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
@@ -125,11 +133,15 @@ static float wrapAngleRad(float a) {
     return a;
 }
 
+static void extractYawPitchFromDir(const Vec3& dir, float& yaw, float& pitch) {
+    yaw = std::atan2(-dir.x, -dir.z);
+    float horiz = std::sqrt(dir.x * dir.x + dir.z * dir.z);
+    pitch = std::atan2(dir.y, std::max(horiz, 1e-4f));
+}
+
 static void extractYawPitch(const Quat& q, float& yaw, float& pitch) {
     Vec3 fwd = quatRotate(q, {0.0f, 0.0f, -1.0f});
-    yaw = std::atan2(-fwd.x, -fwd.z);
-    float horiz = std::sqrt(fwd.x * fwd.x + fwd.z * fwd.z);
-    pitch = std::atan2(fwd.y, std::max(horiz, 1e-4f));
+    extractYawPitchFromDir(fwd, yaw, pitch);
 }
 
 static void mat4Identity(float m[16]) {
@@ -527,7 +539,13 @@ struct VrEngine {
     bool extEquirect2 = false;
     bool extLayerSettings = false;
     bool extPerfSettings = false;
+    bool extHandTracking = false;
+    bool extHandTrackingAim = false;
     PFN_xrPerfSettingsSetPerformanceLevelEXT pfnSetPerfLevel = nullptr;
+    PFN_xrCreateHandTrackerEXT pfnCreateHandTracker = nullptr;
+    PFN_xrDestroyHandTrackerEXT pfnDestroyHandTracker = nullptr;
+    PFN_xrLocateHandJointsEXT pfnLocateHandJoints = nullptr;
+    XrHandTrackerEXT rightHandTracker = XR_NULL_HANDLE;
 
     // Display configuration
     std::atomic<int> projectionType{0};
@@ -536,6 +554,7 @@ struct VrEngine {
     std::atomic<float> subPitchDeg{-18.0f};
     std::atomic<bool> headFollow{false};
     std::atomic<int> qualityFilter{2};
+    std::atomic<int> subEyeMode{0};
     std::atomic<bool> recenterRequested{false};
     std::atomic<bool> oscVisible{true};
     std::atomic<bool> oscAnchorRequested{true};
@@ -550,9 +569,22 @@ struct VrEngine {
     XrPosef lastMidPose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
     bool hasValidPose = false;
 
-    // Right controller aim & drag state
+    // Right controller / hand aim & drag state
     XrPosef rightAimPose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
     bool hasRightAimPose = false;
+    bool hasControllerAimPose = false;
+    bool usingHandInput = false;
+    enum class HandPinchMode { None, IndexPending, IndexOsc, IndexClosed, Middle };
+    HandPinchMode handPinchMode = HandPinchMode::None;
+    bool handIndexRaw = false;
+    bool handMiddleRaw = false;
+    bool handIndexFlickFired = false;
+    bool handMiddleDragActive = false;
+    Vec3 handIndexStartPos{0.0f, 0.0f, 0.0f};
+    float handIndexMaxDist = 0.0f;
+    Vec3 handMiddleStartPos{0.0f, 0.0f, 0.0f};
+    std::chrono::steady_clock::time_point handPendingStartTime{};
+    std::chrono::steady_clock::time_point handCooldownUntil{};
     bool isDraggingScreen = false;
     float dragStartHandYaw = 0.0f;
     float dragStartHandPitch = 0.0f;
@@ -581,6 +613,15 @@ struct VrEngine {
     int32_t oscH = 0;
     bool oscDirty = false;
     bool oscHasContent = false;
+
+    // Transient hand-gesture toast quad buffer
+    std::mutex toastMutex;
+    std::vector<uint8_t> toastPixels;
+    int32_t toastW = 0;
+    int32_t toastH = 0;
+    bool toastDirty = false;
+    bool toastHasContent = false;
+    std::atomic<bool> toastVisible{false};
 
     // EGL
     EGLDisplay eglDisplay = EGL_NO_DISPLAY;
@@ -630,6 +671,7 @@ struct VrEngine {
     std::vector<SwapchainState> eyeSwapchains;
     SwapchainState subSwapchain;
     SwapchainState oscSwapchain;
+    SwapchainState toastSwapchain;
 
     // Direct compositor Android Surface swapchain (no acquire/release allowed!)
     XrSwapchain directVideoSwapchain = XR_NULL_HANDLE;
@@ -767,17 +809,23 @@ struct VrEngine {
         extEquirect2 = hasExtension(availableExts, XR_KHR_COMPOSITION_LAYER_EQUIRECT2_EXTENSION_NAME);
         extLayerSettings = hasExtension(availableExts, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
         extPerfSettings = hasExtension(availableExts, XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+        extHandTracking = hasExtension(availableExts, XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+        extHandTrackingAim = extHandTracking && hasExtension(availableExts, XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
 
         if (extAndroidSurfaceSwapchain) extensions.push_back(XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME);
         if (extEquirect2) extensions.push_back(XR_KHR_COMPOSITION_LAYER_EQUIRECT2_EXTENSION_NAME);
         if (extLayerSettings) extensions.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
         if (extPerfSettings) extensions.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+        if (extHandTracking) extensions.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+        if (extHandTrackingAim) extensions.push_back(XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
 
-        LOGI("OpenXR extensions: androidSurface=%d equirect2=%d layerSettings=%d perfSettings=%d",
+        LOGI("OpenXR extensions: androidSurface=%d equirect2=%d layerSettings=%d perfSettings=%d handTracking=%d handTrackingAim=%d",
              extAndroidSurfaceSwapchain ? 1 : 0,
              extEquirect2 ? 1 : 0,
              extLayerSettings ? 1 : 0,
-             extPerfSettings ? 1 : 0);
+             extPerfSettings ? 1 : 0,
+             extHandTracking ? 1 : 0,
+             extHandTrackingAim ? 1 : 0);
 
         XrInstanceCreateInfoAndroidKHR androidInfo{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
         androidInfo.applicationVM = vm;
@@ -804,6 +852,17 @@ struct VrEngine {
         if (XR_FAILED(xrGetSystem(instance, &sysInfo, &systemId))) {
             LOGE("xrGetSystem failed");
             return false;
+        }
+
+        bool systemSupportsHandTracking = false;
+        if (extHandTracking) {
+            XrSystemHandTrackingPropertiesEXT htProps{XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT};
+            XrSystemProperties sysProps{XR_TYPE_SYSTEM_PROPERTIES};
+            sysProps.next = &htProps;
+            if (XR_SUCCEEDED(xrGetSystemProperties(instance, systemId, &sysProps))) {
+                systemSupportsHandTracking = (htProps.supportsHandTracking == XR_TRUE);
+            }
+            LOGI("System hand tracking support: %d", systemSupportsHandTracking ? 1 : 0);
         }
 
         PFN_xrGetOpenGLESGraphicsRequirementsKHR pfnGetReqs = nullptr;
@@ -847,6 +906,35 @@ struct VrEngine {
                     "xrPerfSettingsSetPerformanceLevelEXT",
                     reinterpret_cast<PFN_xrVoidFunction*>(&pfnSetPerfLevel)))) {
                 pfnSetPerfLevel = nullptr;
+            }
+        }
+
+        if (extHandTracking && systemSupportsHandTracking) {
+            xrGetInstanceProcAddr(
+                instance,
+                "xrCreateHandTrackerEXT",
+                reinterpret_cast<PFN_xrVoidFunction*>(&pfnCreateHandTracker));
+            xrGetInstanceProcAddr(
+                instance,
+                "xrDestroyHandTrackerEXT",
+                reinterpret_cast<PFN_xrVoidFunction*>(&pfnDestroyHandTracker));
+            xrGetInstanceProcAddr(
+                instance,
+                "xrLocateHandJointsEXT",
+                reinterpret_cast<PFN_xrVoidFunction*>(&pfnLocateHandJoints));
+            if (pfnCreateHandTracker && pfnDestroyHandTracker && pfnLocateHandJoints) {
+                XrHandTrackerCreateInfoEXT htInfo{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
+                htInfo.hand = XR_HAND_RIGHT_EXT;
+                htInfo.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+                XrResult htRes = pfnCreateHandTracker(session, &htInfo, &rightHandTracker);
+                if (XR_SUCCEEDED(htRes) && rightHandTracker != XR_NULL_HANDLE) {
+                    LOGI("Right hand tracker created");
+                } else {
+                    LOGW("xrCreateHandTrackerEXT failed: %d", htRes);
+                    rightHandTracker = XR_NULL_HANDLE;
+                }
+            } else {
+                LOGW("Hand tracking function pointers unavailable");
             }
         }
 
@@ -947,6 +1035,14 @@ struct VrEngine {
                 oscSwapchain,
                 kOscQuadWidth,
                 kOscQuadHeight,
+                fmt,
+                XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT)) {
+            return false;
+        }
+        if (!createSwapchainHelper(
+                toastSwapchain,
+                kToastQuadWidth,
+                kToastQuadHeight,
                 fmt,
                 XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT)) {
             return false;
@@ -1174,9 +1270,30 @@ struct VrEngine {
         return 0.0f;
     }
 
+    void resetHandPinchState() {
+        handPinchMode = HandPinchMode::None;
+        handIndexRaw = false;
+        handMiddleRaw = false;
+        handIndexFlickFired = false;
+        handIndexMaxDist = 0.0f;
+        if (handMiddleDragActive) {
+            handMiddleDragActive = false;
+            isDraggingScreen = false;
+        }
+    }
+
     void updateRightAimPose(XrTime displayTime) {
         hasRightAimPose = false;
+        hasControllerAimPose = false;
         if (rightAimSpace == XR_NULL_HANDLE || sessionState != XR_SESSION_STATE_FOCUSED) return;
+
+        XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+        gi.action = actRightAimPose;
+        XrActionStatePose poseState{XR_TYPE_ACTION_STATE_POSE};
+        if (XR_FAILED(xrGetActionStatePose(session, &gi, &poseState)) || !poseState.isActive) {
+            return;
+        }
+
         XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
         if (XR_SUCCEEDED(xrLocateSpace(rightAimSpace, localSpace, displayTime, &loc))) {
             bool oriOk = (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
@@ -1184,6 +1301,218 @@ struct VrEngine {
             if (oriOk && posOk) {
                 rightAimPose = loc.pose;
                 hasRightAimPose = true;
+                hasControllerAimPose = true;
+            }
+        }
+    }
+
+    void pollRightHand(JNIEnv* env, XrTime displayTime) {
+        if (rightHandTracker == XR_NULL_HANDLE || !pfnLocateHandJoints) {
+            usingHandInput = false;
+            resetHandPinchState();
+            return;
+        }
+
+        XrHandJointLocationEXT joints[XR_HAND_JOINT_COUNT_EXT];
+        std::memset(joints, 0, sizeof(joints));
+
+        XrHandTrackingAimStateFB aimState{XR_TYPE_HAND_TRACKING_AIM_STATE_FB};
+        XrHandJointLocationsEXT locations{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+        locations.jointCount = XR_HAND_JOINT_COUNT_EXT;
+        locations.jointLocations = joints;
+        if (extHandTrackingAim) {
+            locations.next = &aimState;
+        }
+
+        XrHandJointsLocateInfoEXT locateInfo{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
+        locateInfo.baseSpace = localSpace;
+        locateInfo.time = displayTime;
+
+        if (XR_FAILED(pfnLocateHandJoints(rightHandTracker, &locateInfo, &locations)) || !locations.isActive) {
+            usingHandInput = false;
+            resetHandPinchState();
+            return;
+        }
+
+        usingHandInput = true;
+
+        const bool aimValid = extHandTrackingAim &&
+            ((aimState.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB) != 0);
+        const bool aimComputed = extHandTrackingAim &&
+            ((aimState.status & (XR_HAND_TRACKING_AIM_VALID_BIT_FB | XR_HAND_TRACKING_AIM_COMPUTED_BIT_FB)) != 0);
+        const bool systemGesture = extHandTrackingAim &&
+            ((aimState.status & XR_HAND_TRACKING_AIM_SYSTEM_GESTURE_BIT_FB) != 0);
+
+        if (aimValid && !systemGesture) {
+            rightAimPose = aimState.aimPose;
+            hasRightAimPose = true;
+        }
+
+        Vec3 handPos{0.0f, 0.0f, 0.0f};
+        bool hasHandPos = false;
+        const auto& palmLoc = joints[XR_HAND_JOINT_PALM_EXT];
+        if ((palmLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
+            handPos = {palmLoc.pose.position.x, palmLoc.pose.position.y, palmLoc.pose.position.z};
+            hasHandPos = true;
+        } else if (aimValid) {
+            handPos = {aimState.aimPose.position.x, aimState.aimPose.position.y, aimState.aimPose.position.z};
+            hasHandPos = true;
+        }
+
+        if (systemGesture || !aimComputed || !hasHandPos) {
+            resetHandPinchState();
+            return;
+        }
+
+        const bool idxFlag = (aimState.status & XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB) != 0;
+        const bool midFlag = (aimState.status & XR_HAND_TRACKING_AIM_MIDDLE_PINCHING_BIT_FB) != 0;
+        const bool rawIdx = handIndexRaw
+            ? (idxFlag || aimState.pinchStrengthIndex >= 0.50f)
+            : (idxFlag || aimState.pinchStrengthIndex >= 0.82f);
+        const bool rawMid = handMiddleRaw
+            ? (midFlag || aimState.pinchStrengthMiddle >= 0.50f)
+            : (midFlag || aimState.pinchStrengthMiddle >= 0.82f);
+        handIndexRaw = rawIdx;
+        handMiddleRaw = rawMid;
+
+        Quat headQ = hasValidPose
+            ? Quat{lastMidPose.orientation.x, lastMidPose.orientation.y, lastMidPose.orientation.z, lastMidPose.orientation.w}
+            : Quat{0.0f, 0.0f, 0.0f, 1.0f};
+        Vec3 headPos = hasValidPose
+            ? Vec3{lastMidPose.position.x, lastMidPose.position.y, lastMidPose.position.z}
+            : Vec3{0.0f, 0.0f, 0.0f};
+        Vec3 headRight = vecNormalize(quatRotate(headQ, {1.0f, 0.0f, 0.0f}));
+        Vec3 headUp = vecNormalize(quatRotate(headQ, {0.0f, 1.0f, 0.0f}));
+
+        auto openOscFromHand = [&]() {
+            snapOscAnchor();
+            oscVisible.store(true);
+            lastPtrHit = false;
+            lastPtrU = -1.0f;
+            lastPtrV = -1.0f;
+            notifyAction(env, kActionOscOpened, 0.0f);
+        };
+
+        auto now = std::chrono::steady_clock::now();
+
+        switch (handPinchMode) {
+            case HandPinchMode::None: {
+                if (now < handCooldownUntil) break;
+                if (rawMid && (!rawIdx || aimState.pinchStrengthMiddle >= aimState.pinchStrengthIndex)) {
+                    handPinchMode = HandPinchMode::Middle;
+                    handMiddleStartPos = handPos;
+                    handMiddleDragActive = false;
+                } else if (rawIdx) {
+                    if (oscVisible.load()) {
+                        if (aimState.pinchStrengthMiddle <= aimState.pinchStrengthIndex + 0.15f) {
+                            handPinchMode = HandPinchMode::IndexOsc;
+                        }
+                    } else if (aimState.pinchStrengthMiddle > 0.35f) {
+                        handPinchMode = HandPinchMode::IndexPending;
+                        handPendingStartTime = now;
+                        handIndexStartPos = handPos;
+                        handIndexMaxDist = 0.0f;
+                        handIndexFlickFired = false;
+                    } else {
+                        handPinchMode = HandPinchMode::IndexClosed;
+                        handIndexStartPos = handPos;
+                        handIndexMaxDist = 0.0f;
+                        handIndexFlickFired = false;
+                    }
+                }
+                break;
+            }
+            case HandPinchMode::IndexPending: {
+                if (rawMid) {
+                    handPinchMode = HandPinchMode::Middle;
+                    handMiddleStartPos = handPos;
+                    handMiddleDragActive = false;
+                } else if (!rawIdx) {
+                    openOscFromHand();
+                    handPinchMode = HandPinchMode::None;
+                    handCooldownUntil = now + std::chrono::milliseconds(150);
+                } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now - handPendingStartTime).count() >= 65) {
+                    handPinchMode = HandPinchMode::IndexClosed;
+                    handIndexFlickFired = false;
+                    handIndexMaxDist = 0.0f;
+                }
+                break;
+            }
+            case HandPinchMode::IndexOsc: {
+                if (!rawIdx) {
+                    handPinchMode = HandPinchMode::None;
+                    handCooldownUntil = now + std::chrono::milliseconds(100);
+                }
+                break;
+            }
+            case HandPinchMode::IndexClosed: {
+                Vec3 delta = vecSub(handPos, handIndexStartPos);
+                float dx = vecDot(delta, headRight);
+                float dy = vecDot(delta, headUp);
+                float dist3 = std::sqrt(vecDot(delta, delta));
+                handIndexMaxDist = std::max(handIndexMaxDist, dist3);
+
+                if (rawIdx) {
+                    if (!handIndexFlickFired &&
+                        std::fabs(dx) >= 0.09f &&
+                        std::fabs(dx) > std::fabs(dy) * 1.45f) {
+                        notifyAction(env, kActionSeek, dx > 0.0f ? 60.0f : -60.0f);
+                        notifyAction(env, kActionHandHint, dx > 0.0f ? 1.0f : -1.0f);
+                        handIndexFlickFired = true;
+                    }
+                } else {
+                    if (!handIndexFlickFired) {
+                        if (std::fabs(dx) >= 0.075f && std::fabs(dx) > std::fabs(dy) * 1.45f) {
+                            notifyAction(env, kActionSeek, dx > 0.0f ? 60.0f : -60.0f);
+                            notifyAction(env, kActionHandHint, dx > 0.0f ? 1.0f : -1.0f);
+                        } else if (handIndexMaxDist < 0.06f) {
+                            openOscFromHand();
+                        }
+                    }
+                    handPinchMode = HandPinchMode::None;
+                    handCooldownUntil = now + std::chrono::milliseconds(150);
+                }
+                break;
+            }
+            case HandPinchMode::Middle: {
+                Vec3 delta = vecSub(handPos, handMiddleStartPos);
+                float dist3 = std::sqrt(vecDot(delta, delta));
+                Vec3 rel = vecSub(handPos, headPos);
+                float relLen = std::sqrt(vecDot(rel, rel));
+                float handYaw = 0.0f, handPitch = 0.0f;
+                if (relLen > 1e-4f) {
+                    extractYawPitchFromDir(vecScale(rel, 1.0f / relLen), handYaw, handPitch);
+                }
+
+                if (rawMid) {
+                    if (!handMiddleDragActive && dist3 >= 0.04f && relLen > 1e-4f) {
+                        handMiddleDragActive = true;
+                        isDraggingScreen = true;
+                        dragStartHandYaw = handYaw;
+                        dragStartHandPitch = handPitch;
+                        dragStartYawOffset = yawOffset;
+                        dragStartPitchOffset = pitchOffset;
+                        notifyAction(env, kActionHandHint, 3.0f);
+                    } else if (handMiddleDragActive && relLen > 1e-4f) {
+                        isDraggingScreen = true;
+                        float dYaw = wrapAngleRad(handYaw - dragStartHandYaw) * 1.15f;
+                        float dPitch = (handPitch - dragStartHandPitch) * 1.15f;
+                        yawOffset = wrapAngleRad(dragStartYawOffset + dYaw);
+                        pitchOffset = std::clamp(dragStartPitchOffset + dPitch, -80.0f * kDegToRad, 80.0f * kDegToRad);
+                    }
+                } else {
+                    if (!handMiddleDragActive) {
+                        notifyAction(env, kActionPlayPause, 0.0f);
+                        notifyAction(env, kActionHandHint, 2.0f);
+                    } else {
+                        notifyAction(env, kActionHandHint, 4.0f);
+                    }
+                    handMiddleDragActive = false;
+                    isDraggingScreen = false;
+                    handPinchMode = HandPinchMode::None;
+                    handCooldownUntil = now + std::chrono::milliseconds(150);
+                }
+                break;
             }
         }
     }
@@ -1208,28 +1537,36 @@ struct VrEngine {
             notifyAction(env, kActionRecenter, 0.0f);
         }
 
-        // Hold Right Grip to grab & drag the VR screen smoothly
-        bool rGrip = floatState(actRightGrip) > 0.6f;
-        if (rGrip) {
-            Quat handQ = hasRightAimPose
-                ? Quat{rightAimPose.orientation.x, rightAimPose.orientation.y, rightAimPose.orientation.z, rightAimPose.orientation.w}
-                : Quat{lastMidPose.orientation.x, lastMidPose.orientation.y, lastMidPose.orientation.z, lastMidPose.orientation.w};
-            float handYaw = 0.0f, handPitch = 0.0f;
-            extractYawPitch(handQ, handYaw, handPitch);
-            if (!isDraggingScreen) {
-                isDraggingScreen = true;
-                dragStartHandYaw = handYaw;
-                dragStartHandPitch = handPitch;
-                dragStartYawOffset = yawOffset;
-                dragStartPitchOffset = pitchOffset;
+        if (hasControllerAimPose) {
+            usingHandInput = false;
+            resetHandPinchState();
+
+            // Hold Right Grip to grab & drag the VR screen smoothly
+            bool rGrip = floatState(actRightGrip) > 0.6f;
+            if (rGrip) {
+                Quat handQ{rightAimPose.orientation.x, rightAimPose.orientation.y, rightAimPose.orientation.z, rightAimPose.orientation.w};
+                float handYaw = 0.0f, handPitch = 0.0f;
+                extractYawPitch(handQ, handYaw, handPitch);
+                if (!isDraggingScreen) {
+                    isDraggingScreen = true;
+                    dragStartHandYaw = handYaw;
+                    dragStartHandPitch = handPitch;
+                    dragStartYawOffset = yawOffset;
+                    dragStartPitchOffset = pitchOffset;
+                } else {
+                    float dYaw = wrapAngleRad(handYaw - dragStartHandYaw);
+                    float dPitch = handPitch - dragStartHandPitch;
+                    yawOffset = wrapAngleRad(dragStartYawOffset + dYaw);
+                    pitchOffset = std::clamp(dragStartPitchOffset + dPitch, -80.0f * kDegToRad, 80.0f * kDegToRad);
+                }
             } else {
-                float dYaw = wrapAngleRad(handYaw - dragStartHandYaw);
-                float dPitch = handPitch - dragStartHandPitch;
-                yawOffset = wrapAngleRad(dragStartYawOffset + dYaw);
-                pitchOffset = std::clamp(dragStartPitchOffset + dPitch, -80.0f * kDegToRad, 80.0f * kDegToRad);
+                isDraggingScreen = false;
             }
         } else {
-            isDraggingScreen = false;
+            if (!handMiddleDragActive) {
+                isDraggingScreen = false;
+            }
+            pollRightHand(env, displayTime);
         }
 
         auto now = std::chrono::steady_clock::now();
@@ -1324,6 +1661,30 @@ struct VrEngine {
         xrReleaseSwapchainImage(oscSwapchain.handle, &rel);
     }
 
+    void uploadToastQuadIfDirty() {
+        std::vector<uint8_t> localCopy;
+        int32_t w = 0, h = 0;
+        {
+            std::lock_guard<std::mutex> lock(toastMutex);
+            if (!toastDirty || toastPixels.empty() || toastW <= 0 || toastH <= 0) return;
+            localCopy.swap(toastPixels);
+            w = toastW;
+            h = toastH;
+            toastDirty = false;
+        }
+        uint32_t imgIdx = 0;
+        XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        if (XR_FAILED(xrAcquireSwapchainImage(toastSwapchain.handle, &acq, &imgIdx))) return;
+        XrSwapchainImageWaitInfo waitInfo{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        waitInfo.timeout = XR_INFINITE_DURATION;
+        if (XR_SUCCEEDED(xrWaitSwapchainImage(toastSwapchain.handle, &waitInfo))) {
+            uploadFlippedRgba(toastSwapchain.images[imgIdx].image, localCopy, w, h, toastSwapchain.width, toastSwapchain.height);
+            toastHasContent = true;
+        }
+        XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xrReleaseSwapchainImage(toastSwapchain.handle, &rel);
+    }
+
     void updateLaserGeometry(const Vec3& origin, const Vec3& dir, float length) {
         Vec3 ref = (std::fabs(dir.y) < 0.9f) ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
         Vec3 side = vecNormalize(vecCross(dir, ref));
@@ -1375,6 +1736,7 @@ struct VrEngine {
         XrCompositionLayerQuad flatLayerR{XR_TYPE_COMPOSITION_LAYER_QUAD};
         XrCompositionLayerQuad subLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
         XrCompositionLayerQuad oscLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        XrCompositionLayerQuad toastLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
 
         XrCompositionLayerSettingsFB videoLayerSettings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
         int qFilter = qualityFilter.load();
@@ -1428,7 +1790,11 @@ struct VrEngine {
                 Vec3 oscCenter = vecAdd(midPos, oscOffset);
 
                 bool showOscNow = oscVisible.load();
-                bool trigDown = (sessionState == XR_SESSION_STATE_FOCUSED) && (floatState(actRightTrigger) > 0.72f);
+                bool trigDown = (sessionState == XR_SESSION_STATE_FOCUSED) && (
+                    usingHandInput
+                        ? (handPinchMode == HandPinchMode::IndexOsc && handIndexRaw)
+                        : (floatState(actRightTrigger) > 0.72f)
+                );
                 bool trigPressed = trigDown && !prevTriggerDown;
                 bool trigReleased = !trigDown && prevTriggerDown;
                 prevTriggerDown = trigDown;
@@ -1474,7 +1840,7 @@ struct VrEngine {
 
                 if (!isDraggingScreen && sessionState == XR_SESSION_STATE_FOCUSED) {
                     if (!showOscNow) {
-                        if (trigPressed) {
+                        if (!usingHandInput && trigPressed) {
                             snapOscAnchor();
                             oscVisible.store(true);
                             showOscNow = true;
@@ -1512,6 +1878,7 @@ struct VrEngine {
 
                 uploadSubQuadIfDirty();
                 uploadOscQuadIfDirty();
+                uploadToastQuadIfDirty();
 
                 Quat anchorQ = quatNormalize(quatMul(
                     quatFromAxisAngle(0.0f, 1.0f, 0.0f, yawOffset),
@@ -1703,7 +2070,12 @@ struct VrEngine {
 
                     subLayer.next = extLayerSettings ? &uiLayerSettings : nullptr;
                     subLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-                    subLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                    int eyeMode = subEyeMode.load();
+                    subLayer.eyeVisibility = (eyeMode == 1)
+                        ? XR_EYE_VISIBILITY_RIGHT
+                        : (eyeMode == 2)
+                            ? XR_EYE_VISIBILITY_LEFT
+                            : XR_EYE_VISIBILITY_BOTH;
                     subLayer.subImage.swapchain = subSwapchain.handle;
                     subLayer.subImage.imageRect.offset = {0, 0};
                     subLayer.subImage.imageRect.extent = {subSwapchain.width, subSwapchain.height};
@@ -1743,6 +2115,23 @@ struct VrEngine {
                     oscLayer.pose.position = {oscCenter.x, oscCenter.y, oscCenter.z};
                     layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&oscLayer));
                 }
+
+                if (toastVisible.load() && toastHasContent) {
+                    Quat qToast = quatFromAxisAngle(1.0f, 0.0f, 0.0f, kToastPitchDeg * kDegToRad);
+                    Vec3 toastOff = quatRotate(qToast, {0.0f, 0.0f, -kToastDistanceM});
+                    toastLayer.next = extLayerSettings ? &uiLayerSettings : nullptr;
+                    toastLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                    toastLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                    toastLayer.space = viewSpace;
+                    toastLayer.subImage.swapchain = toastSwapchain.handle;
+                    toastLayer.subImage.imageRect.offset = {0, 0};
+                    toastLayer.subImage.imageRect.extent = {toastSwapchain.width, toastSwapchain.height};
+                    toastLayer.subImage.imageArrayIndex = 0;
+                    toastLayer.size = {kToastWidthM, kToastHeightM};
+                    toastLayer.pose.orientation = {qToast.x, qToast.y, qToast.z, qToast.w};
+                    toastLayer.pose.position = {toastOff.x, toastOff.y, toastOff.z};
+                    layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&toastLayer));
+                }
             }
         }
 
@@ -1779,6 +2168,10 @@ struct VrEngine {
             xrDestroySwapchain(oscSwapchain.handle);
             oscSwapchain.handle = XR_NULL_HANDLE;
         }
+        if (toastSwapchain.handle != XR_NULL_HANDLE) {
+            xrDestroySwapchain(toastSwapchain.handle);
+            toastSwapchain.handle = XR_NULL_HANDLE;
+        }
         if (subSwapchain.handle != XR_NULL_HANDLE) {
             xrDestroySwapchain(subSwapchain.handle);
             subSwapchain.handle = XR_NULL_HANDLE;
@@ -1794,6 +2187,10 @@ struct VrEngine {
         if (viewSpace != XR_NULL_HANDLE) {
             xrDestroySpace(viewSpace);
             viewSpace = XR_NULL_HANDLE;
+        }
+        if (rightHandTracker != XR_NULL_HANDLE && pfnDestroyHandTracker) {
+            pfnDestroyHandTracker(rightHandTracker);
+            rightHandTracker = XR_NULL_HANDLE;
         }
         if (session != XR_NULL_HANDLE) {
             xrDestroySession(session);
@@ -1979,6 +2376,33 @@ Java_com_snapsub_android_vr_VrNativeBridge_nativeUpdateSubBitmap(
 }
 
 JNIEXPORT void JNICALL
+Java_com_snapsub_android_vr_VrNativeBridge_nativeUpdateToastBitmap(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jlong handle,
+    jobject rgbaBuffer,
+    jint width,
+    jint height,
+    jboolean visible) {
+    if (handle == 0L) return;
+    auto* engine = reinterpret_cast<VrEngine*>(handle);
+    engine->toastVisible.store(visible == JNI_TRUE);
+    if (!rgbaBuffer || width <= 0 || height <= 0) return;
+
+    void* ptr = env->GetDirectBufferAddress(rgbaBuffer);
+    jlong cap = env->GetDirectBufferCapacity(rgbaBuffer);
+    size_t needed = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    if (!ptr || cap < static_cast<jlong>(needed)) return;
+
+    std::lock_guard<std::mutex> lock(engine->toastMutex);
+    engine->toastPixels.resize(needed);
+    std::memcpy(engine->toastPixels.data(), ptr, needed);
+    engine->toastW = width;
+    engine->toastH = height;
+    engine->toastDirty = true;
+}
+
+JNIEXPORT void JNICALL
 Java_com_snapsub_android_vr_VrNativeBridge_nativeUpdateOscBitmap(
     JNIEnv* env,
     jobject /* thiz */,
@@ -2044,6 +2468,17 @@ Java_com_snapsub_android_vr_VrNativeBridge_nativeSetQualityFilter(
     if (handle == 0L) return;
     auto* engine = reinterpret_cast<VrEngine*>(handle);
     engine->qualityFilter.store(std::clamp(filterMode, 0, 2));
+}
+
+JNIEXPORT void JNICALL
+Java_com_snapsub_android_vr_VrNativeBridge_nativeSetSubEyeMode(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jlong handle,
+    jint eyeMode) {
+    if (handle == 0L) return;
+    auto* engine = reinterpret_cast<VrEngine*>(handle);
+    engine->subEyeMode.store(std::clamp(eyeMode, 0, 2));
 }
 
 JNIEXPORT void JNICALL

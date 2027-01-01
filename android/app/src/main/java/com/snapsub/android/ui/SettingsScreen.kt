@@ -42,10 +42,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +72,7 @@ import com.snapsub.android.ui.theme.ErrRed
 import com.snapsub.android.ui.theme.OkGreen
 import com.snapsub.android.ui.theme.TextMuted
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -198,7 +202,26 @@ fun SettingsScreen(
     val prefs = remember { AppPreferences(context) }
     val json = remember { Json { ignoreUnknownKeys = true } }
 
-    var draft by remember(settings) { mutableStateOf(settings) }
+    var draft by remember { mutableStateOf(settings) }
+    var lastSaved by remember { mutableStateOf(settings) }
+    val latestDraft by rememberUpdatedState(draft)
+    val latestLastSaved by rememberUpdatedState(lastSaved)
+    val latestOnSave by rememberUpdatedState(onSave)
+
+    LaunchedEffect(draft) {
+        if (draft == lastSaved) return@LaunchedEffect
+        delay(250L)
+        latestOnSave(draft)
+        lastSaved = draft
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestDraft != latestLastSaved) {
+                latestOnSave(latestDraft)
+            }
+        }
+    }
     var modelStatus by remember { mutableStateOf(modelManager.installedModelSummary(draft.lang)) }
     var modelProgress by remember { mutableStateOf("") }
     var downloadingModel by remember { mutableStateOf(false) }
@@ -272,20 +295,23 @@ fun SettingsScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = BgPanel),
                 title = { Text("자막 및 번역 설정") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = {
+                        if (draft != lastSaved) {
+                            onSave(draft)
+                            lastSaved = draft
+                        }
+                        onBack()
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
                     }
                 },
                 actions = {
-                    Button(
-                        onClick = {
-                            onSave(draft)
-                            onBack()
-                        },
-                        modifier = Modifier.padding(end = 12.dp),
-                    ) {
-                        Text("저장")
-                    }
+                    Text(
+                        text = "자동 저장",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextMuted,
+                        modifier = Modifier.padding(end = 16.dp),
+                    )
                 }
             )
         }

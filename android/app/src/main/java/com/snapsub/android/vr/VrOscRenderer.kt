@@ -39,6 +39,7 @@ data class VrOscState(
     val seekPreviewFraction: Float?,
     val directHqActive: Boolean = false,
     val qualityFilter: Int = 2,
+    val subEyeMode: Int = 0,
 )
 
 sealed class OscHit {
@@ -80,6 +81,7 @@ class VrOscRenderer {
         const val BTN_FONT_P = "font_p"
         const val BTN_FOLLOW = "follow"
         const val BTN_QUALITY = "quality"
+        const val BTN_SUB_EYE = "sub_eye"
         const val BTN_BILINGUAL = "bilingual"
         const val BTN_STYLE = "style"
         const val BTN_CLOSE = "close"
@@ -167,34 +169,40 @@ class VrOscRenderer {
         // Row 3: Subtitle options & quality filter
         val r3Top = 342f
         val r3Bot = 406f
-        list += OscButton(BTN_FONT_M, "A-", RectF(34f, r3Top, 108f, r3Bot))
-        list += OscButton("lbl_font", "크기 ${state.fontSizeSp}", RectF(116f, r3Top, 218f, r3Bot), isLabelOnly = true)
-        list += OscButton(BTN_FONT_P, "A+", RectF(226f, r3Top, 300f, r3Bot))
+        list += OscButton(BTN_FONT_M, "A-", RectF(34f, r3Top, 98f, r3Bot))
+        list += OscButton("lbl_font", "크기 ${state.fontSizeSp}", RectF(104f, r3Top, 192f, r3Bot), isLabelOnly = true)
+        list += OscButton(BTN_FONT_P, "A+", RectF(198f, r3Top, 262f, r3Bot))
+        list += OscButton(
+            BTN_SUB_EYE,
+            VrNativeBridge.subEyeModeLabel(state.subEyeMode),
+            RectF(272f, r3Top, 424f, r3Bot),
+            active = state.subEyeMode != VrNativeBridge.SUB_EYE_BOTH,
+        )
         list += OscButton(
             BTN_FOLLOW,
-            if (state.headFollow) "시선추적 ON" else "정면고정",
-            RectF(314f, r3Top, 482f, r3Bot),
+            if (state.headFollow) "시선추적" else "정면고정",
+            RectF(434f, r3Top, 560f, r3Bot),
             active = state.headFollow,
         )
         list += OscButton(
             BTN_QUALITY,
             VrNativeBridge.qualityFilterLabel(state.qualityFilter),
-            RectF(496f, r3Top, 692f, r3Bot),
+            RectF(570f, r3Top, 746f, r3Bot),
         )
         if (state.hasTranslator) {
             list += OscButton(
                 BTN_BILINGUAL,
                 if (state.bilingual) "병기 ON" else "병기 OFF",
-                RectF(706f, r3Top, 862f, r3Bot),
+                RectF(756f, r3Top, 890f, r3Bot),
                 active = state.bilingual,
             )
             list += OscButton(
                 BTN_STYLE,
                 styleLabelKo(state.style),
-                RectF(876f, r3Top, 1026f, r3Bot),
+                RectF(900f, r3Top, 1034f, r3Bot),
             )
         }
-        list += OscButton(BTN_CLOSE, "OSC 닫기", RectF(1086f, r3Top, 1246f, r3Bot))
+        list += OscButton(BTN_CLOSE, "OSC 닫기", RectF(1098f, r3Top, 1246f, r3Bot))
 
         return list
     }
@@ -242,7 +250,8 @@ class VrOscRenderer {
             append(state.isDraggingSeek).append('|')
             append(previewKey).append('|')
             append(state.directHqActive).append('|')
-            append(state.qualityFilter)
+            append(state.qualityFilter).append('|')
+            append(state.subEyeMode)
         }
         if (key == lastKey) return false
         lastKey = key
