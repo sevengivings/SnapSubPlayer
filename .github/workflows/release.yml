@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   build-windows:
-    if: "!startsWith(github.ref, 'refs/tags/android-v')"
+    if: "${{ !startsWith(github.ref, 'refs/tags/android-v') }}"
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -61,7 +61,7 @@ jobs:
           if-no-files-found: error
 
   build-macos-arm64:
-    if: "!startsWith(github.ref, 'refs/tags/android-v')"
+    if: "${{ !startsWith(github.ref, 'refs/tags/android-v') }}"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -240,6 +240,18 @@ jobs:
       - name: List downloaded assets
         run: ls -la dist
 
+      - name: Determine release metadata
+        id: meta
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#android-}"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish Android / Meta Quest GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -249,4 +261,4 @@ jobs:
             dist/*.sha256
           generate_release_notes: true
           make_latest: false
-          prerelease: ${{ contains(replace(github.ref_name, 'android-', ''), '-') }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
