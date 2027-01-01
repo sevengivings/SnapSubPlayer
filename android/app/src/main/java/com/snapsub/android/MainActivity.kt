@@ -1,12 +1,17 @@
 package com.snapsub.android
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -19,6 +24,10 @@ import com.snapsub.android.ui.LibraryScreen
 import com.snapsub.android.ui.PlayerScreen
 import com.snapsub.android.ui.SettingsScreen
 import com.snapsub.android.ui.theme.SnapSubTheme
+import com.snapsub.android.vr.QuestDevice
+import com.snapsub.android.vr.VrLaunchRequest
+import com.snapsub.android.vr.VrPlaybackLaunchStore
+import com.snapsub.android.vr.VrPlayerActivity
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,12 +41,44 @@ class MainActivity : ComponentActivity() {
                 var settings by remember { mutableStateOf(prefs.loadSettings()) }
                 var recents by remember { mutableStateOf(prefs.loadRecents()) }
                 var pendingPlay by remember { mutableStateOf<PlaybackTarget?>(null) }
+                val isQuest = remember { QuestDevice.isQuestDevice(applicationContext) }
+                var vrModeEnabled by remember { mutableStateOf(isQuest) }
+
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            recents = prefs.loadRecents()
+                            settings = prefs.loadSettings()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                    }
+                }
+
+                fun launchVrPlayer(target: PlaybackTarget, resumeMs: Long) {
+                    VrPlaybackLaunchStore.current = VrLaunchRequest(
+                        target = target,
+                        settings = settings,
+                        initialResumePositionMs = resumeMs,
+                    )
+                    val intent = Intent(this@MainActivity, VrPlayerActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                    startActivity(intent)
+                    finish()
+                }
 
                 NavHost(navController = navController, startDestination = "library") {
                     composable("library") {
                         LibraryScreen(
                             servers = servers,
                             recents = recents,
+                            isQuestDevice = isQuest,
+                            vrModeEnabled = vrModeEnabled,
+                            onToggleVrMode = { vrModeEnabled = !vrModeEnabled },
                             onAddServer = { newServer ->
                                 val updated = servers + newServer
                                 servers = updated
@@ -65,8 +106,13 @@ class MainActivity : ComponentActivity() {
                                 )
                                 prefs.upsertRecent(recent)
                                 recents = prefs.loadRecents()
-                                pendingPlay = PlaybackTarget.Nas(server, path, title)
-                                navController.navigate("player")
+                                val target = PlaybackTarget.Nas(server, path, title)
+                                if (isQuest && vrModeEnabled) {
+                                    launchVrPlayer(target, prefs.getPlaybackPosition(target.key))
+                                } else {
+                                    pendingPlay = target
+                                    navController.navigate("player")
+                                }
                             },
                             onPlayLocalMedia = { uriString, title ->
                                 val recent = RecentMedia(
@@ -77,8 +123,13 @@ class MainActivity : ComponentActivity() {
                                 )
                                 prefs.upsertRecent(recent)
                                 recents = prefs.loadRecents()
-                                pendingPlay = PlaybackTarget.Local(uriString, title)
-                                navController.navigate("player")
+                                val target = PlaybackTarget.Local(uriString, title)
+                                if (isQuest && vrModeEnabled) {
+                                    launchVrPlayer(target, prefs.getPlaybackPosition(target.key))
+                                } else {
+                                    pendingPlay = target
+                                    navController.navigate("player")
+                                }
                             },
                             onDeleteRecent = { item ->
                                 prefs.removeRecent(item.serverId, item.path)
@@ -116,6 +167,11 @@ class MainActivity : ComponentActivity() {
                                 onSettingsChange = { updated ->
                                     settings = updated
                                     prefs.saveSettings(updated)
+                                },
+                                isQuestDevice = isQuest,
+                                onSwitchToVr = { currentPosMs ->
+                                    navController.popBackStack()
+                                    launchVrPlayer(target, currentPosMs)
                                 },
                                 onBack = { navController.popBackStack() }
                             )

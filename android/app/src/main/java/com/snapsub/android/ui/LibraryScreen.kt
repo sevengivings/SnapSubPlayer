@@ -93,6 +93,9 @@ import kotlinx.coroutines.withContext
 fun LibraryScreen(
     servers: List<NasServer>,
     recents: List<RecentMedia>,
+    isQuestDevice: Boolean = false,
+    vrModeEnabled: Boolean = false,
+    onToggleVrMode: () -> Unit = {},
     onAddServer: (NasServer) -> Unit,
     onUpdateServer: (NasServer) -> Unit,
     onDeleteServer: (String) -> Unit,
@@ -285,6 +288,14 @@ fun LibraryScreen(
                     }
                 },
                 actions = {
+                    if (isQuestDevice) {
+                        FilterChip(
+                            selected = vrModeEnabled,
+                            onClick = onToggleVrMode,
+                            label = { Text("VR 모드", maxLines = 1) },
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                    }
                     if (browsingLocalVideos) {
                         IconButton(onClick = { localReloadTick++ }) {
                             Icon(Icons.Filled.Refresh, contentDescription = "새로고침")

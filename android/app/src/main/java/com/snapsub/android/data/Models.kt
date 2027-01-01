@@ -80,6 +80,10 @@ data class PlayerSettings(
     val useExistingSrt: Boolean = true,
     val asrThreads: Int = 4,
     val profileName: String = "없음",
+    val vrSubDistanceM: Float = 3.5f,
+    val vrSubPitchDeg: Float = -18.0f,
+    val vrHeadFollow: Boolean = false,
+    val vrQualityFilter: Int = 2,
 )
 
 fun styleLabelKo(style: String): String = when (style) {

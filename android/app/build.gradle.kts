@@ -19,6 +19,20 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += "-std=c++17"
+                arguments += "-DANDROID_STL=c++_shared"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
@@ -66,6 +80,7 @@ android {
 
     buildFeatures {
         compose = true
+        prefab = true
     }
 
     packaging {
@@ -110,4 +125,7 @@ dependencies {
     // Coroutines & Serialization
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // OpenXR loader (Meta Quest 2/3 immersive VR playback)
+    implementation("org.khronos.openxr:openxr_loader_for_android:1.1.67")
 }

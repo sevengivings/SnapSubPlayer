@@ -125,7 +125,7 @@ jobs:
           SDKMANAGER="$(command -v sdkmanager || ls -1 "$ANDROID_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)"
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0"
+          "$SDKMANAGER" --sdk_root="$ANDROID_ROOT" --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0" "cmake;3.22.1"
 
       - name: Install cargo-binstall
         uses: taiki-e/install-action@cargo-binstall

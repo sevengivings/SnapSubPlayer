@@ -106,6 +106,8 @@ fun PlayerScreen(
     initialResumePositionMs: Long = 0L,
     onSavePlaybackPosition: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     onSettingsChange: (PlayerSettings) -> Unit,
+    isQuestDevice: Boolean = false,
+    onSwitchToVr: ((positionMs: Long) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -723,6 +725,23 @@ fun PlayerScreen(
                                 contentDescription = "자막 위로",
                                 tint = Color.White,
                             )
+                        }
+                        if (isQuestDevice && onSwitchToVr != null) {
+                            TextButton(
+                                contentPadding = compactPadding,
+                                onClick = {
+                                    if (exoPlayer.isPlaying) {
+                                        exoPlayer.pause()
+                                    }
+                                    val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                    val dur = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+                                    onSavePlaybackPosition(posMs, dur)
+                                    coordinator.flushCacheNow()
+                                    onSwitchToVr(posMs)
+                                }
+                            ) {
+                                Text("VR", color = OkGreen, fontWeight = FontWeight.Bold)
+                            }
                         }
                         TextButton(
                             contentPadding = compactPadding,
