@@ -14,5 +14,7 @@ This project integrates or downloads the following third-party software and mode
 | `mpv` | https://github.com/shinchiro/mpv-winbuild-cmake | GPL-2.0+ / LGPL (build-dependent) | Downloaded on demand by `snapsub setup` |
 | `ModernZ` OSC (`modernz.lua`, `modernz-icons.ttf`) | https://github.com/Samillion/ModernZ | LGPL-2.1 (Fluent System Icons: MIT) | Downloaded on demand into `runtime/mpv-config/` |
 | `ffmpeg` | https://github.com/GyanD/codexffmpeg | GPL-3.0 / LGPL (build-dependent) | Downloaded on demand on Windows into `runtime/ffmpeg/` (or uses installed `ffmpeg`) |
+| `Khronos OpenXR Loader for Android` | https://github.com/KhronosGroup/OpenXR-SDK-Source | Apache-2.0 | Linked via Gradle Prefab (Android/Quest) |
+| `AndroidX Media3 (ExoPlayer)` | https://github.com/androidx/media | Apache-2.0 | Linked via Gradle (Android/Quest) |
 
 Users are responsible for reviewing the license terms of each model and binary before redistributing bundles.
