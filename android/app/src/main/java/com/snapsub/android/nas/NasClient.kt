@@ -16,11 +16,28 @@ data class NasEntry(
 interface RandomAccessMedia : Closeable {
     val sizeBytes: Long
     fun readAt(offset: Long, buffer: ByteArray, bufferOffset: Int = 0, length: Int = buffer.size - bufferOffset): Int
+
+    fun readRangeExact(
+        offset: Long,
+        dest: ByteArray,
+        destOffset: Int = 0,
+        length: Int = dest.size - destOffset,
+    ): Int {
+        if (offset < 0L || offset >= sizeBytes || length <= 0) return -1
+        val expected = minOf(length.toLong(), sizeBytes - offset).toInt()
+        var filled = 0
+        while (filled < expected) {
+            val n = readAt(offset + filled, dest, destOffset + filled, expected - filled)
+            if (n <= 0) break
+            filled += n
+        }
+        return if (filled <= 0) -1 else filled
+    }
 }
 
 interface NasClient : Closeable {
     fun listDirectory(path: String): List<NasEntry>
-    fun openRandomAccess(path: String): RandomAccessMedia
+    fun openRandomAccess(path: String, knownSizeBytes: Long? = null): RandomAccessMedia
     fun readSmallTextFile(path: String, maxBytes: Int = 2 * 1024 * 1024): String?
 }
 

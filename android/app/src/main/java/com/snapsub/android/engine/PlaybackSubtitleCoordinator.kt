@@ -20,6 +20,7 @@ import com.snapsub.android.nativebridge.SnapSubNative
 import com.snapsub.android.nativebridge.SrtExportResponse
 import com.snapsub.android.nativebridge.WindowProcessResponse
 import com.snapsub.android.proxy.LocalRangeProxyServer
+import com.snapsub.android.proxy.StreamCacheStats
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,6 +36,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.Closeable
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 data class SubtitleUiState(
@@ -58,6 +60,7 @@ data class SubtitleUiState(
     val translatedCues: Int = 0,
     val restoredTranslatedCues: Int = 0,
     val pendingTranslations: Int = 0,
+    val streamStats: StreamCacheStats? = null,
 )
 
 class PlaybackSubtitleCoordinator(
@@ -73,6 +76,7 @@ class PlaybackSubtitleCoordinator(
     private var nasClient: NasClient? = null
     private var proxyServer: LocalRangeProxyServer? = null
     private var mediaSourceUrl: String? = null
+    private var audioSourceUrl: String? = null
     private val nativeHandle = AtomicLong(0L)
     private var currentGen = 1L
     private var currentSettings = initialSettings
@@ -93,6 +97,7 @@ class PlaybackSubtitleCoordinator(
     private var seekDebounceJob: Job? = null
     private var overlayPollJob: Job? = null
     private var autoSaveJob: Job? = null
+    private var streamStatsJob: Job? = null
 
     private val _state = MutableStateFlow(
         SubtitleUiState(
@@ -117,9 +122,12 @@ class PlaybackSubtitleCoordinator(
                         nasClient = client
 
                         val fileSize = client.openRandomAccess(target.path).use { it.sizeBytes }
-                        val proxy = LocalRangeProxyServer(client, target.path, fileSize)
+                        val cacheDir = File(context.cacheDir, "media_stream_cache")
+                        val proxy = LocalRangeProxyServer(cacheDir, client, target.path, fileSize)
                         proxyServer = proxy
                         sourceUrl = proxy.url
+                        audioSourceUrl = proxy.audioUrl
+                        startStreamStatsPoller(proxy)
 
                         sidecar = if (currentSettings.useExistingSrt) {
                             discoverSidecarSrts(client, target.path, currentSettings.lang, currentSettings.targetLang)
@@ -138,6 +146,7 @@ class PlaybackSubtitleCoordinator(
                             throw IllegalStateException("파일 접근 권한이 만료되었습니다. 파일 선택기에서 다시 열어 주세요.")
                         }
                         sourceUrl = target.uriString
+                        audioSourceUrl = target.uriString
                         sidecar = Triple(null, null, null)
                     }
                 }
@@ -187,9 +196,10 @@ class PlaybackSubtitleCoordinator(
                         val sampleOffsets = listOf(0.0, 60.0, 180.0)
                         var bestLang: String? = null
                         var bestConfidence = 0f
+                        val audioUrl = audioSourceUrl ?: sourceUrl
                         for ((idx, offsetS) in sampleOffsets.withIndex()) {
                             val sample = runCatching {
-                                AndroidAudioExtractor.extractSamplePcm(context, sourceUrl, offsetS, 15.0)
+                                AndroidAudioExtractor.extractSamplePcm(context, audioUrl, offsetS, 15.0)
                             }.getOrDefault(FloatArray(0))
                             if (sample.size < AndroidAudioExtractor.TARGET_SAMPLE_RATE) {
                                 if (idx > 0) break else continue
@@ -446,13 +456,17 @@ class PlaybackSubtitleCoordinator(
 
     private fun restartLookaheadFrom(startS: Double) {
         val handle = nativeHandle.get()
-        val url = mediaSourceUrl ?: return
+        val url = audioSourceUrl ?: mediaSourceUrl ?: return
         if (handle == 0L) return
 
         lookaheadJob?.cancel()
         currentGen = SnapSubNative.nativeBumpGeneration(handle)
         val myGen = currentGen
-        val lookaheadS = currentSettings.lookaheadS.coerceAtLeast(20.0)
+        val lookaheadS = if (target is PlaybackTarget.Nas) {
+            minOf(currentSettings.lookaheadS, 24.0).coerceAtLeast(15.0)
+        } else {
+            currentSettings.lookaheadS.coerceAtLeast(20.0)
+        }
 
         lookaheadJob = scope.launch {
             lookaheadCursorS = startS
@@ -602,6 +616,17 @@ class PlaybackSubtitleCoordinator(
             ?.takeIf { it.ok }
     }
 
+    private fun startStreamStatsPoller(proxy: LocalRangeProxyServer) {
+        streamStatsJob?.cancel()
+        streamStatsJob = scope.launch {
+            while (isActive && proxyServer === proxy) {
+                val stats = proxy.streamCacheStats()
+                _state.value = _state.value.copy(streamStats = stats)
+                delay(500L)
+            }
+        }
+    }
+
     private fun startAutoCacheSaver(handle: Long) {
         autoSaveJob?.cancel()
         autoSaveJob = scope.launch {
@@ -632,6 +657,7 @@ class PlaybackSubtitleCoordinator(
         seekDebounceJob?.cancel()
         overlayPollJob?.cancel()
         autoSaveJob?.cancel()
+        streamStatsJob?.cancel()
         val handle = nativeHandle.getAndSet(0L)
         if (handle != 0L) {
             saveCacheNow(handle)

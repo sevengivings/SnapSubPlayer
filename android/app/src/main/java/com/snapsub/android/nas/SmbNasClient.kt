@@ -21,6 +21,9 @@ class SmbNasClient(private val server: NasServer) : NasClient {
     private val config = SmbConfig.builder()
         .withTimeout(30, TimeUnit.SECONDS)
         .withSoTimeout(60, TimeUnit.SECONDS)
+        .withMultiProtocolNegotiate(true)
+        .withReadBufferSize(1024 * 1024)
+        .withBufferSize(1024 * 1024)
         .build()
 
     private val client = SMBClient(config)
@@ -30,10 +33,12 @@ class SmbNasClient(private val server: NasServer) : NasClient {
     private val lock = Any()
 
     private fun ensureShare(): DiskShare = synchronized(lock) {
+        val existingConn = connection
         val existing = share
-        if (existing != null && existing.isConnected) {
+        if (existingConn != null && existingConn.isConnected && existing != null && existing.isConnected) {
             return existing
         }
+        resetConnectionLocked()
         val shareName = server.share.trim().trim('/', '\\')
         require(shareName.isNotEmpty()) { "SMB 공유 이름(Share)이 비어 있습니다." }
         val conn = client.connect(server.host.trim(), server.port)
@@ -53,6 +58,15 @@ class SmbNasClient(private val server: NasServer) : NasClient {
         session = sess
         share = connectedShare
         connectedShare
+    }
+
+    private fun resetConnectionLocked() {
+        runCatching { share?.close() }
+        runCatching { session?.close() }
+        runCatching { connection?.close() }
+        share = null
+        session = null
+        connection = null
     }
 
     private fun toSmbPath(path: String): String {
@@ -105,19 +119,31 @@ class SmbNasClient(private val server: NasServer) : NasClient {
         return entries.sortedWith(compareByDescending<NasEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
     }
 
-    override fun openRandomAccess(path: String): RandomAccessMedia {
-        val disk = ensureShare()
+    override fun openRandomAccess(path: String, knownSizeBytes: Long?): RandomAccessMedia {
         val smbPath = toSmbPath(path)
-        val file = disk.openFile(
-            smbPath,
-            setOf(AccessMask.GENERIC_READ),
-            null,
-            SMB2ShareAccess.ALL,
-            SMB2CreateDisposition.FILE_OPEN,
-            null
-        )
-        val size = file.fileInformation.standardInformation.endOfFile
-        return SmbRandomAccessMedia(file, size)
+        var lastError: Throwable? = null
+        for (attempt in 0..1) {
+            try {
+                val disk = ensureShare()
+                val file = disk.openFile(
+                    smbPath,
+                    setOf(AccessMask.GENERIC_READ),
+                    null,
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN,
+                    null
+                )
+                val size = knownSizeBytes?.takeIf { it > 0L }
+                    ?: file.fileInformation.standardInformation.endOfFile
+                return SmbRandomAccessMedia(file, size)
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt == 0) {
+                    synchronized(lock) { resetConnectionLocked() }
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("SMB 파일을 열 수 없습니다: $smbPath")
     }
 
     override fun readSmallTextFile(path: String, maxBytes: Int): String? {

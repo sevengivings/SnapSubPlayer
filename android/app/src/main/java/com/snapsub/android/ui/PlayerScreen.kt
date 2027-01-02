@@ -73,7 +73,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.snapsub.android.data.PlaybackTarget
 import com.snapsub.android.data.PlayerSettings
@@ -124,11 +128,28 @@ fun PlayerScreen(
     }
     val uiState by coordinator.state.collectAsState()
 
-    val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
+    val exoPlayer = remember(target.key) {
+        val builder = ExoPlayer.Builder(context)
+        if (target is PlaybackTarget.Nas) {
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(45_000)
+                .setAllowCrossProtocolRedirects(true)
+            val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30_000, 120_000, 4_000, 10_000)
+                .setTargetBufferBytes(128 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            builder.setMediaSourceFactory(mediaSourceFactory)
+            builder.setLoadControl(loadControl)
+        }
+        builder.build().apply {
             playWhenReady = false
         }
     }
+    var isBuffering by remember(target.key) { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var controlInteractionTick by remember { mutableStateOf(0) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
@@ -205,6 +226,10 @@ fun PlayerScreen(
     DisposableEffect(coordinator) {
         coordinator.start()
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = (playbackState == Player.STATE_BUFFERING)
+            }
+
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
                 newPosition: Player.PositionInfo,
@@ -431,6 +456,51 @@ fun PlayerScreen(
             }
         }
 
+        // Live NAS Buffering Badge (shown when remote playback stalls waiting for data)
+        if (target is PlaybackTarget.Nas && initialPlaybackStarted && isBuffering &&
+            exoPlayer.playWhenReady && uiState.errorText == null
+        ) {
+            val stats = uiState.streamStats
+            val mbps = (stats?.downloadBytesPerSec ?: 0L) / (1024.0 * 1024.0)
+            val aheadMb = (stats?.cachedAheadBytes ?: 0L) / (1024L * 1024L)
+            val targetMb = (stats?.prefetchTargetBytes ?: 0L) / (1024L * 1024L)
+            Surface(
+                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = OkGreen,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "원격 NAS 버퍼링 중...",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Text(
+                            text = if (targetMb > 0L) {
+                                String.format("%.1f MB/s · 선행 캐시 %d MB (일시정지 시 최대 %d MB 적재)", mbps, aheadMb, targetMb)
+                            } else {
+                                String.format("%.1f MB/s · 선행 캐시 %d MB", mbps, aheadMb)
+                            },
+                            color = Color(0xFFD0D5DA),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+        }
+
         // Persistent Compact Status Pill (visible even when controls auto-hide)
         val showStatusPill = initialPlaybackStarted && !controlsVisible && (
             uiState.errorText != null ||
@@ -439,12 +509,15 @@ fun PlayerScreen(
             )
         if (showStatusPill) {
             val isError = uiState.errorText != null
+            val streamSuffix = uiState.streamStats?.let {
+                String.format(" · %.1f MB/s · 캐시 %dMB", it.downloadBytesPerSec / (1024.0 * 1024.0), it.cachedAheadBytes / (1024L * 1024L))
+            }.orEmpty()
             val pillText = when {
                 isError -> uiState.errorText.orEmpty()
                 uiState.hasTranslator && uiState.pendingTranslations > 0 ->
-                    "번역 중 (${uiState.translatedCues}/${uiState.totalCues} · 대기 ${uiState.pendingTranslations}) · 버퍼 +${uiState.bufferAheadS.toInt()}s"
+                    "번역 중 (${uiState.translatedCues}/${uiState.totalCues} · 대기 ${uiState.pendingTranslations}) · 버퍼 +${uiState.bufferAheadS.toInt()}s$streamSuffix"
                 else ->
-                    "음성 인식 중 (${uiState.detectedLang ?: ""}) · 버퍼 +${uiState.bufferAheadS.toInt()}s"
+                    "음성 인식 중 (${uiState.detectedLang ?: ""}) · 버퍼 +${uiState.bufferAheadS.toInt()}s$streamSuffix"
             }
             Surface(
                 color = Color.Black.copy(alpha = 0.68f),
@@ -633,8 +706,13 @@ fun PlayerScreen(
                             val bufLabel = if (uiState.bufferAheadS > 0.5) {
                                 " · 버퍼 +${uiState.bufferAheadS.toInt()}s"
                             } else ""
+                            val streamLabel = if (target is PlaybackTarget.Nas) {
+                                uiState.streamStats?.let {
+                                    String.format(" · %.1f MB/s · 캐시 %dMB", it.downloadBytesPerSec / (1024.0 * 1024.0), it.cachedAheadBytes / (1024L * 1024L))
+                                }.orEmpty()
+                            } else ""
                             Text(
-                                text = "${uiState.statusText}$bufLabel",
+                                text = "${uiState.statusText}$bufLabel$streamLabel",
                                 color = if (uiState.errorText != null) ErrRed else OkGreen,
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,

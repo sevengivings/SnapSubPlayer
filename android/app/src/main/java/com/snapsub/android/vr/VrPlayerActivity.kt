@@ -7,15 +7,21 @@ import android.view.Surface
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.snapsub.android.MainActivity
 import com.snapsub.android.data.AppPreferences
 import com.snapsub.android.data.PlaybackTarget
 import com.snapsub.android.data.PlayerSettings
 import com.snapsub.android.data.nextKoreanStyle
 import com.snapsub.android.engine.PlaybackSubtitleCoordinator
+import com.snapsub.android.proxy.StreamCacheStats
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,6 +63,8 @@ class VrPlayerActivity : ComponentActivity() {
     private var toastHelp: String = ""
     private var toastVisible: Boolean = false
     private var toastHideAtMs: Long = 0L
+    private var showingBufferToast: Boolean = false
+    private var bufferingSinceMs: Long = 0L
     private var cursorHit: Boolean = false
     private var cursorU: Float = -1f
     private var cursorV: Float = -1f
@@ -99,9 +107,61 @@ class VrPlayerActivity : ComponentActivity() {
         oscRenderer = VrOscRenderer()
         toastRenderer = VrToastRenderer()
 
-        exoPlayer = ExoPlayer.Builder(this).build().apply {
+        val exoBuilder = ExoPlayer.Builder(this)
+        if (target is PlaybackTarget.Nas) {
+            @Suppress("OPT_IN_USAGE")
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(45_000)
+                .setAllowCrossProtocolRedirects(true)
+            @Suppress("OPT_IN_USAGE")
+            val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+            @Suppress("OPT_IN_USAGE")
+            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            @Suppress("OPT_IN_USAGE")
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30_000, 120_000, 4_000, 10_000)
+                .setTargetBufferBytes(128 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            exoBuilder.setMediaSourceFactory(mediaSourceFactory)
+            exoBuilder.setLoadControl(loadControl)
+        }
+        exoPlayer = exoBuilder.build().apply {
             playWhenReady = false
             addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    val label = when (playbackState) {
+                        Player.STATE_IDLE -> "IDLE"
+                        Player.STATE_BUFFERING -> "BUFFERING"
+                        Player.STATE_READY -> "READY"
+                        Player.STATE_ENDED -> "ENDED"
+                        else -> "STATE_$playbackState"
+                    }
+                    android.util.Log.i(
+                        "SnapSubVR",
+                        "ExoPlayer state=$label pos=${currentPosition}ms buf=${bufferedPosition - currentPosition}ms playWhenReady=$playWhenReady"
+                    )
+                    if (playbackState == Player.STATE_BUFFERING && bufferingSinceMs == 0L) {
+                        bufferingSinceMs = System.currentTimeMillis()
+                    } else if (playbackState != Player.STATE_BUFFERING) {
+                        bufferingSinceMs = 0L
+                        if (showingBufferToast) {
+                            showingBufferToast = false
+                            toastVisible = false
+                            pushToastUpdate()
+                        }
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    android.util.Log.w(
+                        "SnapSubVR",
+                        "ExoPlayer error code=${error.errorCodeName} msg=${error.message}",
+                        error
+                    )
+                }
+
                 override fun onPositionDiscontinuity(
                     oldPosition: Player.PositionInfo,
                     newPosition: Player.PositionInfo,
@@ -222,13 +282,42 @@ class VrPlayerActivity : ComponentActivity() {
                     }
                 }
 
+                val nowMs = System.currentTimeMillis()
                 if (oscVisible && !oscOpenedManually && oscAutoHideAtMs > 0L &&
-                    uiState.errorText == null && System.currentTimeMillis() >= oscAutoHideAtMs
+                    uiState.errorText == null && nowMs >= oscAutoHideAtMs
                 ) {
                     setOscVisible(false, manual = false)
                 }
 
-                if (toastVisible && System.currentTimeMillis() >= toastHideAtMs) {
+                if (target is PlaybackTarget.Nas && initialPlaybackStarted &&
+                    exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_BUFFERING
+                ) {
+                    if (bufferingSinceMs == 0L) {
+                        bufferingSinceMs = nowMs
+                    }
+                    if (nowMs - bufferingSinceMs >= 1_000L && (!toastVisible || showingBufferToast)) {
+                        val stats = uiState.streamStats
+                        val mbps = (stats?.downloadBytesPerSec ?: 0L) / (1024.0 * 1024.0)
+                        val aheadMb = (stats?.cachedAheadBytes ?: 0L) / (1024L * 1024L)
+                        val targetMb = (stats?.prefetchTargetBytes ?: 0L) / (1024L * 1024L)
+                        showingBufferToast = true
+                        toastTitle = "⏳ 원격 NAS 버퍼링 중..."
+                        toastHelp = if (targetMb > 0L) {
+                            String.format("다운로드 %.1f MB/s · 선행 캐시 %d MB (일시정지 시 최대 %d MB 적재)", mbps, aheadMb, targetMb)
+                        } else {
+                            String.format("다운로드 %.1f MB/s · 선행 캐시 %d MB", mbps, aheadMb)
+                        }
+                        toastVisible = true
+                        toastHideAtMs = nowMs + 2_000L
+                        pushToastUpdate()
+                    }
+                } else if (showingBufferToast) {
+                    showingBufferToast = false
+                    toastVisible = false
+                    pushToastUpdate()
+                }
+
+                if (toastVisible && !showingBufferToast && nowMs >= toastHideAtMs) {
                     toastVisible = false
                     pushToastUpdate()
                 }
@@ -316,7 +405,15 @@ class VrPlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun formatStreamInfo(stats: StreamCacheStats?): String? {
+        if (stats == null) return null
+        val mbps = stats.downloadBytesPerSec / (1024.0 * 1024.0)
+        val aheadMb = stats.cachedAheadBytes / (1024L * 1024L)
+        return String.format("%.1f MB/s · 캐시 %dMB", mbps, aheadMb)
+    }
+
     private fun showHandToast(title: String, help: String, durationMs: Long) {
+        showingBufferToast = false
         toastTitle = title
         toastHelp = help
         toastVisible = true
@@ -369,6 +466,7 @@ class VrPlayerActivity : ComponentActivity() {
                 directHqActive = shouldUseDirectSurface(projectionType),
                 qualityFilter = qualityFilter,
                 subEyeMode = subEyeMode,
+                streamInfoText = if (target is PlaybackTarget.Nas) formatStreamInfo(uiState.streamStats) else null,
             )
         )
         if (changed) {

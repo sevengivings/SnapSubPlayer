@@ -4,6 +4,7 @@ import android.util.Xml
 import com.snapsub.android.data.NasServer
 import com.snapsub.android.data.fileBaseNameWithoutExt
 import com.snapsub.android.data.isVideoFileName
+import okhttp3.ConnectionPool
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -20,6 +21,7 @@ import java.util.concurrent.TimeUnit
 
 class WebDavNasClient(private val server: NasServer) : NasClient {
     private val http = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -124,9 +126,9 @@ class WebDavNasClient(private val server: NasServer) : NasClient {
         return entries.sortedWith(compareByDescending<NasEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
     }
 
-    override fun openRandomAccess(path: String): RandomAccessMedia {
+    override fun openRandomAccess(path: String, knownSizeBytes: Long?): RandomAccessMedia {
         val url = buildUrl(path, isCollection = false)
-        val size = queryContentLength(url)
+        val size = knownSizeBytes?.takeIf { it > 0L } ?: queryContentLength(url)
         return WebDavRandomAccessMedia(http, url, authHeader, size)
     }
 
@@ -289,6 +291,42 @@ private class WebDavRandomAccessMedia(
         activeStream = stream
         cursorPos = offset
         return stream
+    }
+
+    override fun readRangeExact(
+        offset: Long,
+        dest: ByteArray,
+        destOffset: Int,
+        length: Int,
+    ): Int {
+        if (offset < 0L || offset >= sizeBytes || length <= 0) return -1
+        val clamped = minOf(length.toLong(), sizeBytes - offset).toInt()
+        if (clamped <= 0) return 0
+        val endOffset = offset + clamped - 1L
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Range", "bytes=$offset-$endOffset")
+            .get()
+        if (authHeader != null) {
+            reqBuilder.header("Authorization", authHeader)
+        }
+        http.newCall(reqBuilder.build()).execute().use { resp ->
+            if (resp.code == 200 && offset > 0L) {
+                throw IllegalStateException("WebDAV 서버가 Range 요청을 무시했습니다 (HTTP 200)")
+            }
+            if (!resp.isSuccessful && resp.code != 206) {
+                throw IllegalStateException("WebDAV Range 읽기 실패 (HTTP ${resp.code})")
+            }
+            val stream = resp.body?.byteStream()
+                ?: throw IllegalStateException("WebDAV 응답 본문이 비어 있습니다.")
+            var filled = 0
+            while (filled < clamped) {
+                val n = stream.read(dest, destOffset + filled, clamped - filled)
+                if (n <= 0) break
+                filled += n
+            }
+            return if (filled <= 0) -1 else filled
+        }
     }
 
     @Synchronized

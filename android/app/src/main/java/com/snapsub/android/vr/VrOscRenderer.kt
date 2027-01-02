@@ -40,6 +40,7 @@ data class VrOscState(
     val directHqActive: Boolean = false,
     val qualityFilter: Int = VrNativeBridge.FILTER_AUTO,
     val subEyeMode: Int = 0,
+    val streamInfoText: String? = null,
 )
 
 sealed class OscHit {
@@ -251,7 +252,8 @@ class VrOscRenderer {
             append(previewKey).append('|')
             append(state.directHqActive).append('|')
             append(state.qualityFilter).append('|')
-            append(state.subEyeMode)
+            append(state.subEyeMode).append('|')
+            append(state.streamInfoText.orEmpty())
         }
         if (key == lastKey) return false
         lastKey = key
@@ -277,11 +279,16 @@ class VrOscRenderer {
         canvas.drawText(ellipsizedTitle, 38f, 56f, titlePaint)
 
         val bufLabel = if (state.bufferAheadS > 0.5) " · 버퍼 +${state.bufferAheadS.toInt()}s" else ""
+        val streamLabel = state.streamInfoText?.let { " · $it" }.orEmpty()
         val hqLabel = if (state.directHqActive) " · 직결 HQ" else " · GLES HQ"
-        val statusMsg = if (!state.errorText.isNullOrBlank()) "오류: ${state.errorText}" else "${state.statusText}$bufLabel$hqLabel"
+        val statusMsg = if (!state.errorText.isNullOrBlank()) {
+            "오류: ${state.errorText}"
+        } else {
+            "${state.statusText}$bufLabel$streamLabel$hqLabel"
+        }
         statusPaint.color = if (!state.errorText.isNullOrBlank()) Color.rgb(255, 118, 118) else Color.rgb(120, 226, 160)
-        val ellipsizedStatus = TextUtils.ellipsize(statusMsg, statusPaint, 420f, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(ellipsizedStatus, 680f, 55f, statusPaint)
+        val ellipsizedStatus = TextUtils.ellipsize(statusMsg, statusPaint, 430f, TextUtils.TruncateAt.END).toString()
+        canvas.drawText(ellipsizedStatus, 670f, 55f, statusPaint)
 
         // Seek Bar
         val dur = state.durationMs.coerceAtLeast(1L)

@@ -5,6 +5,7 @@ import com.snapsub.android.nas.guessMimeType
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.Closeable
+import java.io.File
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -12,8 +13,10 @@ import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class LocalRangeProxyServer(
+    cacheRootDir: File,
     private val nasClient: NasClient,
     private val mediaPath: String,
     private val totalSizeBytes: Long,
@@ -23,8 +26,13 @@ class LocalRangeProxyServer(
     private val running = AtomicBoolean(true)
     private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val executor = Executors.newCachedThreadPool()
+    private val nextReaderId = AtomicLong(1L)
+    private val chunkCache = SharedMediaChunkCache(cacheRootDir, nasClient, mediaPath, totalSizeBytes)
 
     val url: String = "http://127.0.0.1:${serverSocket.localPort}/media/$token"
+    val audioUrl: String = "$url?role=audio"
+
+    fun streamCacheStats(): StreamCacheStats = chunkCache.snapshotStats()
 
     init {
         executor.submit { acceptLoop() }
@@ -50,6 +58,8 @@ class LocalRangeProxyServer(
             if (parts.size < 2) return
             val method = parts[0].uppercase()
             val reqPath = parts[1].substringBefore('?')
+            val reqQuery = parts[1].substringAfter('?', "")
+            val isVideo = !reqQuery.contains("role=audio")
 
             var rangeHeader: String? = null
             while (true) {
@@ -94,13 +104,15 @@ class LocalRangeProxyServer(
                 return
             }
 
-            nasClient.openRandomAccess(mediaPath).use { media ->
-                val buf = ByteArray(128 * 1024)
+            val readerId = nextReaderId.getAndIncrement()
+            chunkCache.registerReader(readerId, isVideo = isVideo)
+            try {
+                val buf = ByteArray(256 * 1024)
                 var pos = start
                 var remaining = contentLength
                 while (running.get() && remaining > 0L) {
                     val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                    val n = media.readAt(pos, buf, 0, toRead)
+                    val n = chunkCache.readAt(pos, buf, 0, toRead, readerId, isVideo = isVideo)
                     if (n <= 0) break
                     try {
                         out.write(buf, 0, n)
@@ -111,6 +123,8 @@ class LocalRangeProxyServer(
                     remaining -= n
                 }
                 runCatching { out.flush() }
+            } finally {
+                chunkCache.unregisterReader(readerId)
             }
         }
     }
@@ -143,6 +157,7 @@ class LocalRangeProxyServer(
     override fun close() {
         running.set(false)
         runCatching { serverSocket.close() }
+        runCatching { chunkCache.close() }
         executor.shutdownNow()
     }
 }
