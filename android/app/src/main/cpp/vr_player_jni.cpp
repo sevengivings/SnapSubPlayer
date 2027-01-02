@@ -1418,11 +1418,6 @@ struct VrEngine {
         const bool systemGesture = extHandTrackingAim &&
             ((aimState.status & XR_HAND_TRACKING_AIM_SYSTEM_GESTURE_BIT_FB) != 0);
 
-        if (aimValid && !systemGesture) {
-            rightAimPose = aimState.aimPose;
-            hasRightAimPose = true;
-        }
-
         Vec3 handPos{0.0f, 0.0f, 0.0f};
         bool hasHandPos = false;
         const auto& palmLoc = joints[XR_HAND_JOINT_PALM_EXT];
@@ -1439,6 +1434,37 @@ struct VrEngine {
             return;
         }
 
+        Quat headQ = hasValidPose
+            ? Quat{lastMidPose.orientation.x, lastMidPose.orientation.y, lastMidPose.orientation.z, lastMidPose.orientation.w}
+            : Quat{0.0f, 0.0f, 0.0f, 1.0f};
+        Vec3 headPos = hasValidPose
+            ? Vec3{lastMidPose.position.x, lastMidPose.position.y, lastMidPose.position.z}
+            : Vec3{0.0f, 0.0f, 0.0f};
+        Vec3 headForward = vecNormalize(quatRotate(headQ, {0.0f, 0.0f, -1.0f}));
+        Vec3 headRight = vecNormalize(quatRotate(headQ, {1.0f, 0.0f, 0.0f}));
+        Vec3 headUp = vecNormalize(quatRotate(headQ, {0.0f, 1.0f, 0.0f}));
+
+        bool handInActiveZone = true;
+        if (hasValidPose) {
+            Vec3 rel = vecSub(handPos, headPos);
+            float fwd = vecDot(rel, headForward);
+            float up = vecDot(rel, headUp);
+            float right = vecDot(rel, headRight);
+            if (fwd < 0.15f) {
+                handInActiveZone = false;
+            } else {
+                float horiz = std::sqrt(fwd * fwd + right * right);
+                float elevDeg = std::atan2(up, std::max(horiz, 1e-4f)) * kRadToDeg;
+                float azimDeg = std::atan2(right, fwd) * kRadToDeg;
+                handInActiveZone = (elevDeg >= -45.0f && elevDeg <= 50.0f && std::fabs(azimDeg) <= 55.0f);
+            }
+        }
+
+        if (aimValid && !systemGesture && (handInActiveZone || handPinchMode != HandPinchMode::None)) {
+            rightAimPose = aimState.aimPose;
+            hasRightAimPose = true;
+        }
+
         const bool idxFlag = (aimState.status & XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB) != 0;
         const bool midFlag = (aimState.status & XR_HAND_TRACKING_AIM_MIDDLE_PINCHING_BIT_FB) != 0;
         const bool rawIdx = handIndexRaw
@@ -1449,15 +1475,6 @@ struct VrEngine {
             : (midFlag || aimState.pinchStrengthMiddle >= 0.82f);
         handIndexRaw = rawIdx;
         handMiddleRaw = rawMid;
-
-        Quat headQ = hasValidPose
-            ? Quat{lastMidPose.orientation.x, lastMidPose.orientation.y, lastMidPose.orientation.z, lastMidPose.orientation.w}
-            : Quat{0.0f, 0.0f, 0.0f, 1.0f};
-        Vec3 headPos = hasValidPose
-            ? Vec3{lastMidPose.position.x, lastMidPose.position.y, lastMidPose.position.z}
-            : Vec3{0.0f, 0.0f, 0.0f};
-        Vec3 headRight = vecNormalize(quatRotate(headQ, {1.0f, 0.0f, 0.0f}));
-        Vec3 headUp = vecNormalize(quatRotate(headQ, {0.0f, 1.0f, 0.0f}));
 
         auto openOscFromHand = [&]() {
             snapOscAnchor();
@@ -1472,7 +1489,7 @@ struct VrEngine {
 
         switch (handPinchMode) {
             case HandPinchMode::None: {
-                if (now < handCooldownUntil) break;
+                if (!handInActiveZone || now < handCooldownUntil) break;
                 if (rawMid && (!rawIdx || aimState.pinchStrengthMiddle >= aimState.pinchStrengthIndex)) {
                     handPinchMode = HandPinchMode::Middle;
                     handMiddleStartPos = handPos;
