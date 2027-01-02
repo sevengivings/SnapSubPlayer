@@ -83,7 +83,7 @@ data class PlayerSettings(
     val vrSubDistanceM: Float = 3.5f,
     val vrSubPitchDeg: Float = -18.0f,
     val vrHeadFollow: Boolean = false,
-    val vrQualityFilter: Int = 2,
+    val vrQualityFilter: Int = 3,
     val vrSubEyeMode: Int = 0,
 )
 

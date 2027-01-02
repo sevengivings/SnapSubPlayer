@@ -90,7 +90,7 @@
 ### Meta Quest VR (Quest 2 / 3 / 3S / Pro)
 - **단일 APK 하이브리드 구조**: 2D 패널 화면(홈·NAS·설정)과 몰입형 OpenXR VR 플레이어를 한 앱에서 매끄럽게 전환하며, 재생 위치와 자막 설정이 자동 유지됩니다.
 - **다양한 VR / 3D 포맷 & 파일명 자동 감지**: **투영**(`180°` / `360°` / `어안 180°·190°·200°` / `평면 극장`) × **입체**(`SBS L/R` / `SBS R/L` / `TB` / `모노 2D`) 2축 독립 조합을 지원하며, `MKX200`, `RF52`, `360_TB`, `HSBS` 등 파일명 태그를 자동으로 인식합니다.
-- **컴포지터 직결 HQ 화질**: `180°`/`360°`/`평면` 영상은 디코더 출력을 OpenXR 컴포지터(`Equirect2`/`Quad`)에 직접 연결해 이중 리샘플링 없이 표시하고, Meta 4-tap 슈퍼샘플링 & MQSR 샤프닝(`화질: 선명하게 / 균형 / 부드럽게`)과 성능 힌트(`SUSTAINED_HIGH`)를 적용합니다.
+- **컴포지터 직결 HQ 화질**: `180°`/`360°`/`평면` 영상은 디코더 실제 해상도(최대 8K)를 OpenXR 컴포지터(`Equirect2`/`Quad`)와 자동 동기화해 이중 리샘플링 없이 표시하고, Meta 자동 필터·4-tap 슈퍼샘플링 & MQSR 샤프닝(`화질: 자동 / 모아레 억제 / 균형 / 선명하게`)과 성능 힌트(`SUSTAINED_HIGH`)를 적용합니다.
 - **레이저 포인터 VR OSC & 화면 이동**: 자막과 분리된 선명한 전용 `Quad` 레이어로 자막을 띄우고(기본 거리 `3.5m`, `1.5m~8.0m` 조절 · `양안 / 오른눈 / 왼눈` 단안 표시 전환 및 저장), **오른쪽 트리거**로 인터랙티브 OSC를 호출하거나 **오른쪽 그립을 누른 채** 화면을 상하·좌우로 잡아서 이동할 수 있습니다. 핸드 트래킹 사용 시 제스처 실행 직후 시선 상단에 간단한 도움말 툴팁을 표시합니다.
 
 #### Quest Touch 컨트롤러 단축키
@@ -132,7 +132,7 @@
 - **JNI 브리지**: `crates/snapsub-android` (비동기 번역 워커 분리, 커버 구간 스킵 및 점프, 부분 캐시 복원·내보내기, 프로필 파싱)
 - **스트리밍 & 오디오**: AndroidX **Media3 (ExoPlayer)** + 내장 로컬 HTTP Range 프록시 + `MediaExtractor` / `MediaCodec` 16 kHz PCM 추출
 - **NAS 클라이언트**: SMB2/3 (`smbj`) 및 WebDAV (`OkHttp` + `Range` 스트리밍) 읽기 전용 구현
-- **Meta Quest VR 렌더러**: Khronos OpenXR `1.0` (`openxr_loader_for_android`) + OpenGL ES 3.0, `XR_KHR_android_surface_swapchain`, `XR_KHR_composition_layer_equirect2`, `XR_FB_composition_layer_settings`, `XR_EXT_performance_settings`, `XR_EXT_hand_tracking`, `XR_FB_hand_tracking_aim`, 자막/OSC/툴팁 전용 `XrCompositionLayerQuad` 레이어
+- **Meta Quest VR 렌더러**: Khronos OpenXR `1.0` (`openxr_loader_for_android`) + OpenGL ES 3.0, `XR_KHR_android_surface_swapchain`, `XR_KHR_composition_layer_equirect2`, `XR_FB_composition_layer_settings`, `XR_META_automatic_layer_filter`, `XR_FB_swapchain_update_state_android_surface`, `XR_FB_composition_layer_image_layout`, `XR_EXT_performance_settings`, `XR_EXT_hand_tracking`, `XR_FB_hand_tracking_aim`, 자막/OSC/툴팁 전용 `XrCompositionLayerQuad` 레이어
 - **보안 저장**: `android:allowBackup="false"`, NAS 자격증명 및 API Key **AndroidKeyStore AES-256-GCM 암호화** 저장
 
 ### 데이터 저장 위치

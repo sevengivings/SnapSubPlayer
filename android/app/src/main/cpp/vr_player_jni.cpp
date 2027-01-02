@@ -538,10 +538,16 @@ struct VrEngine {
     bool extAndroidSurfaceSwapchain = false;
     bool extEquirect2 = false;
     bool extLayerSettings = false;
+    bool extAutoLayerFilter = false;
+    bool extImageLayout = false;
     bool extPerfSettings = false;
+    bool extSwapchainUpdateState = false;
+    bool extAndroidSurfaceDims = false;
     bool extHandTracking = false;
     bool extHandTrackingAim = false;
     PFN_xrPerfSettingsSetPerformanceLevelEXT pfnSetPerfLevel = nullptr;
+    PFN_xrUpdateSwapchainFB pfnUpdateSwapchain = nullptr;
+    PFN_xrGetSwapchainStateFB pfnGetSwapchainState = nullptr;
     PFN_xrCreateHandTrackerEXT pfnCreateHandTracker = nullptr;
     PFN_xrDestroyHandTrackerEXT pfnDestroyHandTracker = nullptr;
     PFN_xrLocateHandJointsEXT pfnLocateHandJoints = nullptr;
@@ -553,13 +559,26 @@ struct VrEngine {
     std::atomic<float> subDistanceM{3.5f};
     std::atomic<float> subPitchDeg{-18.0f};
     std::atomic<bool> headFollow{false};
-    std::atomic<int> qualityFilter{2};
+    std::atomic<int> qualityFilter{3};
     std::atomic<int> subEyeMode{0};
     std::atomic<bool> recenterRequested{false};
     std::atomic<bool> oscVisible{true};
     std::atomic<bool> oscAnchorRequested{true};
     std::atomic<bool> directVideoReady{false};
     std::atomic<float> videoAspect{16.0f / 9.0f};
+    std::atomic<int32_t> pendingDirectW{0};
+    std::atomic<int32_t> pendingDirectH{0};
+    int32_t directSurfW = kDirectVideoW;
+    int32_t directSurfH = kDirectVideoH;
+    int32_t lastAttemptedDirectW = 0;
+    int32_t lastAttemptedDirectH = 0;
+    int lastLoggedProj = -1;
+    int lastLoggedStereo = -1;
+    int lastLoggedDirect = -1;
+    int lastLoggedFilter = -1;
+    uint64_t lastLoggedLayerFlags = UINT64_MAX;
+    int32_t lastLoggedSurfW = -1;
+    int32_t lastLoggedSurfH = -1;
 
     // Screen anchor
     float yawOffset = 0.0f;
@@ -808,22 +827,35 @@ struct VrEngine {
         extAndroidSurfaceSwapchain = hasExtension(availableExts, XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME);
         extEquirect2 = hasExtension(availableExts, XR_KHR_COMPOSITION_LAYER_EQUIRECT2_EXTENSION_NAME);
         extLayerSettings = hasExtension(availableExts, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+        extAutoLayerFilter = extLayerSettings && hasExtension(availableExts, XR_META_AUTOMATIC_LAYER_FILTER_EXTENSION_NAME);
+        extImageLayout = hasExtension(availableExts, XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME);
         extPerfSettings = hasExtension(availableExts, XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+        extSwapchainUpdateState = hasExtension(availableExts, XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME);
+        extAndroidSurfaceDims = extSwapchainUpdateState &&
+            hasExtension(availableExts, XR_FB_SWAPCHAIN_UPDATE_STATE_ANDROID_SURFACE_EXTENSION_NAME);
         extHandTracking = hasExtension(availableExts, XR_EXT_HAND_TRACKING_EXTENSION_NAME);
         extHandTrackingAim = extHandTracking && hasExtension(availableExts, XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
 
         if (extAndroidSurfaceSwapchain) extensions.push_back(XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME);
         if (extEquirect2) extensions.push_back(XR_KHR_COMPOSITION_LAYER_EQUIRECT2_EXTENSION_NAME);
         if (extLayerSettings) extensions.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+        if (extAutoLayerFilter) extensions.push_back(XR_META_AUTOMATIC_LAYER_FILTER_EXTENSION_NAME);
+        if (extImageLayout) extensions.push_back(XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME);
         if (extPerfSettings) extensions.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+        if (extSwapchainUpdateState) extensions.push_back(XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME);
+        if (extAndroidSurfaceDims) extensions.push_back(XR_FB_SWAPCHAIN_UPDATE_STATE_ANDROID_SURFACE_EXTENSION_NAME);
         if (extHandTracking) extensions.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
         if (extHandTrackingAim) extensions.push_back(XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
 
-        LOGI("OpenXR extensions: androidSurface=%d equirect2=%d layerSettings=%d perfSettings=%d handTracking=%d handTrackingAim=%d",
+        LOGI("OpenXR extensions: androidSurface=%d equirect2=%d layerSettings=%d autoLayerFilter=%d imageLayout=%d perfSettings=%d swapchainUpdate=%d surfaceDims=%d handTracking=%d handTrackingAim=%d",
              extAndroidSurfaceSwapchain ? 1 : 0,
              extEquirect2 ? 1 : 0,
              extLayerSettings ? 1 : 0,
+             extAutoLayerFilter ? 1 : 0,
+             extImageLayout ? 1 : 0,
              extPerfSettings ? 1 : 0,
+             extSwapchainUpdateState ? 1 : 0,
+             extAndroidSurfaceDims ? 1 : 0,
              extHandTracking ? 1 : 0,
              extHandTrackingAim ? 1 : 0);
 
@@ -907,6 +939,20 @@ struct VrEngine {
                     reinterpret_cast<PFN_xrVoidFunction*>(&pfnSetPerfLevel)))) {
                 pfnSetPerfLevel = nullptr;
             }
+        }
+
+        if (extAndroidSurfaceDims) {
+            xrGetInstanceProcAddr(
+                instance,
+                "xrUpdateSwapchainFB",
+                reinterpret_cast<PFN_xrVoidFunction*>(&pfnUpdateSwapchain));
+            xrGetInstanceProcAddr(
+                instance,
+                "xrGetSwapchainStateFB",
+                reinterpret_cast<PFN_xrVoidFunction*>(&pfnGetSwapchainState));
+            LOGI("Swapchain state procs: update=%d get=%d",
+                 pfnUpdateSwapchain ? 1 : 0,
+                 pfnGetSwapchainState ? 1 : 0);
         }
 
         if (extHandTracking && systemSupportsHandTracking) {
@@ -1059,19 +1105,48 @@ struct VrEngine {
                 XrSwapchainCreateInfo surfInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
                 surfInfo.usageFlags = XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
                 surfInfo.format = 0;
-                surfInfo.sampleCount = 1;
+                surfInfo.sampleCount = 0;
                 surfInfo.width = kDirectVideoW;
                 surfInfo.height = kDirectVideoH;
-                surfInfo.faceCount = 1;
-                surfInfo.arraySize = 1;
-                surfInfo.mipCount = 1;
+                surfInfo.faceCount = 0;
+                surfInfo.arraySize = 0;
+                surfInfo.mipCount = 0;
 
                 jobject localSurface = nullptr;
                 XrResult res = pfnCreateSurf(session, &surfInfo, &directVideoSwapchain, &localSurface);
+                if (XR_FAILED(res)) {
+                    LOGW("xrCreateSwapchainAndroidSurfaceKHR(0,0,0,0) failed (%d); retrying with (1,1,1,1)", res);
+                    surfInfo.sampleCount = 1;
+                    surfInfo.faceCount = 1;
+                    surfInfo.arraySize = 1;
+                    surfInfo.mipCount = 1;
+                    res = pfnCreateSurf(session, &surfInfo, &directVideoSwapchain, &localSurface);
+                }
                 if (XR_SUCCEEDED(res) && directVideoSwapchain != XR_NULL_HANDLE && localSurface != nullptr) {
                     directSurfaceRef = env->NewGlobalRef(localSurface);
-                    env->DeleteLocalRef(localSurface);
-                    LOGI("Direct Android Surface swapchain created (%dx%d)", kDirectVideoW, kDirectVideoH);
+                    if (env->GetObjectRefType(localSurface) == JNILocalRefType) {
+                        env->DeleteLocalRef(localSurface);
+                    }
+                    directSurfW = kDirectVideoW;
+                    directSurfH = kDirectVideoH;
+                    if (pfnGetSwapchainState) {
+                        XrSwapchainStateAndroidSurfaceDimensionsFB dims{XR_TYPE_SWAPCHAIN_STATE_ANDROID_SURFACE_DIMENSIONS_FB};
+                        XrResult gRes = pfnGetSwapchainState(
+                            directVideoSwapchain,
+                            reinterpret_cast<XrSwapchainStateBaseHeaderFB*>(&dims));
+                        if (XR_SUCCEEDED(gRes) && dims.width > 0 && dims.height > 0) {
+                            directSurfW = static_cast<int32_t>(dims.width);
+                            directSurfH = static_cast<int32_t>(dims.height);
+                        }
+                        LOGI("Direct Android Surface created (spec=%d, req=%dx%d, state=%d reported=%ux%u)",
+                             surfInfo.sampleCount == 0 ? 1 : 0,
+                             kDirectVideoW, kDirectVideoH,
+                             gRes, dims.width, dims.height);
+                    } else {
+                        LOGI("Direct Android Surface swapchain created (spec=%d, %dx%d)",
+                             surfInfo.sampleCount == 0 ? 1 : 0,
+                             kDirectVideoW, kDirectVideoH);
+                    }
                 } else {
                     LOGW("xrCreateSwapchainAndroidSurfaceKHR failed (%d); falling back to GLES", res);
                     directVideoSwapchain = XR_NULL_HANDLE;
@@ -1739,8 +1814,15 @@ struct VrEngine {
         XrCompositionLayerQuad toastLayer{XR_TYPE_COMPOSITION_LAYER_QUAD};
 
         XrCompositionLayerSettingsFB videoLayerSettings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
+        XrCompositionLayerImageLayoutFB videoImageLayout{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
+        videoImageLayout.flags = XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
         int qFilter = qualityFilter.load();
-        if (qFilter == 1) {
+        if (qFilter == 3) {
+            videoLayerSettings.layerFlags = extAutoLayerFilter
+                ? (XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB |
+                   XR_COMPOSITION_LAYER_SETTINGS_AUTO_LAYER_FILTER_BIT_META)
+                : XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB;
+        } else if (qFilter == 1) {
             videoLayerSettings.layerFlags =
                 XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB |
                 XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB;
@@ -1867,6 +1949,77 @@ struct VrEngine {
                     (projType == 0 || projType == 1 || projType == 5);
                 bool useDirectNow = supportsDirect && directVideoReady.load();
 
+                if (directVideoSwapchain != XR_NULL_HANDLE) {
+                    int32_t wantW = pendingDirectW.load();
+                    int32_t wantH = pendingDirectH.load();
+                    if (wantW > 0 && wantH > 0 &&
+                        (wantW != lastAttemptedDirectW || wantH != lastAttemptedDirectH)) {
+                        lastAttemptedDirectW = wantW;
+                        lastAttemptedDirectH = wantH;
+                        XrSwapchainStateAndroidSurfaceDimensionsFB beforeDims{XR_TYPE_SWAPCHAIN_STATE_ANDROID_SURFACE_DIMENSIONS_FB};
+                        XrResult beforeRes = XR_ERROR_FUNCTION_UNSUPPORTED;
+                        if (pfnGetSwapchainState) {
+                            beforeRes = pfnGetSwapchainState(
+                                directVideoSwapchain,
+                                reinterpret_cast<XrSwapchainStateBaseHeaderFB*>(&beforeDims));
+                        }
+                        if (extAndroidSurfaceDims && pfnUpdateSwapchain) {
+                            XrSwapchainStateAndroidSurfaceDimensionsFB nextDims{XR_TYPE_SWAPCHAIN_STATE_ANDROID_SURFACE_DIMENSIONS_FB};
+                            nextDims.width = static_cast<uint32_t>(wantW);
+                            nextDims.height = static_cast<uint32_t>(wantH);
+                            XrResult updRes = pfnUpdateSwapchain(
+                                directVideoSwapchain,
+                                reinterpret_cast<const XrSwapchainStateBaseHeaderFB*>(&nextDims));
+                            XrSwapchainStateAndroidSurfaceDimensionsFB afterDims{XR_TYPE_SWAPCHAIN_STATE_ANDROID_SURFACE_DIMENSIONS_FB};
+                            XrResult afterRes = XR_ERROR_FUNCTION_UNSUPPORTED;
+                            if (pfnGetSwapchainState) {
+                                afterRes = pfnGetSwapchainState(
+                                    directVideoSwapchain,
+                                    reinterpret_cast<XrSwapchainStateBaseHeaderFB*>(&afterDims));
+                            }
+                            if (XR_SUCCEEDED(updRes)) {
+                                if (XR_SUCCEEDED(afterRes) && afterDims.width > 0 && afterDims.height > 0) {
+                                    directSurfW = static_cast<int32_t>(afterDims.width);
+                                    directSurfH = static_cast<int32_t>(afterDims.height);
+                                } else {
+                                    directSurfW = wantW;
+                                    directSurfH = wantH;
+                                }
+                            }
+                            LOGI("Direct Surface resize req=%dx%d before=%ux%u(r=%d) upd=%d after=%ux%u(r=%d) active=%dx%d",
+                                 wantW, wantH,
+                                 beforeDims.width, beforeDims.height, beforeRes,
+                                 updRes,
+                                 afterDims.width, afterDims.height, afterRes,
+                                 directSurfW, directSurfH);
+                        } else {
+                            LOGI("Direct Surface resize unavailable (want=%dx%d, before=%ux%u r=%d, active=%dx%d)",
+                                 wantW, wantH,
+                                 beforeDims.width, beforeDims.height, beforeRes,
+                                 directSurfW, directSurfH);
+                        }
+                    }
+                }
+
+                uint64_t activeFlags = static_cast<uint64_t>(videoLayerSettings.layerFlags);
+                int directFlag = useDirectNow ? 1 : 0;
+                if (projType != lastLoggedProj || stMode != lastLoggedStereo ||
+                    directFlag != lastLoggedDirect || qFilter != lastLoggedFilter ||
+                    activeFlags != lastLoggedLayerFlags ||
+                    directSurfW != lastLoggedSurfW || directSurfH != lastLoggedSurfH) {
+                    lastLoggedProj = projType;
+                    lastLoggedStereo = stMode;
+                    lastLoggedDirect = directFlag;
+                    lastLoggedFilter = qFilter;
+                    lastLoggedLayerFlags = activeFlags;
+                    lastLoggedSurfW = directSurfW;
+                    lastLoggedSurfH = directSurfH;
+                    LOGI("Render state: proj=%d stereo=%d directHQ=%d surf=%dx%d filter=%d layerFlags=0x%llx",
+                         projType, stMode, directFlag,
+                         directSurfW, directSurfH,
+                         qFilter, static_cast<unsigned long long>(activeFlags));
+                }
+
                 if (!supportsDirect) {
                     jboolean updated = env->CallBooleanMethod(activityRef, midUpdateVideoFrame, texMatrixArr);
                     checkAndClearJniException(env, "updateVideoFrame");
@@ -1888,20 +2041,33 @@ struct VrEngine {
                 if (useDirectNow) {
                     XrRect2Di leftRect, rightRect;
                     if (stMode == 0) {
-                        leftRect = {{0, 0}, {kDirectVideoW / 2, kDirectVideoH}};
-                        rightRect = {{kDirectVideoW / 2, 0}, {kDirectVideoW / 2, kDirectVideoH}};
+                        leftRect = {{0, 0}, {directSurfW / 2, directSurfH}};
+                        rightRect = {{directSurfW / 2, 0}, {directSurfW / 2, directSurfH}};
                     } else if (stMode == 1) {
-                        leftRect = {{kDirectVideoW / 2, 0}, {kDirectVideoW / 2, kDirectVideoH}};
-                        rightRect = {{0, 0}, {kDirectVideoW / 2, kDirectVideoH}};
+                        leftRect = {{directSurfW / 2, 0}, {directSurfW / 2, directSurfH}};
+                        rightRect = {{0, 0}, {directSurfW / 2, directSurfH}};
                     } else if (stMode == 2) {
-                        leftRect = {{0, kDirectVideoH / 2}, {kDirectVideoW, kDirectVideoH / 2}};
-                        rightRect = {{0, 0}, {kDirectVideoW, kDirectVideoH / 2}};
+                        if (extImageLayout) {
+                            leftRect = {{0, 0}, {directSurfW, directSurfH / 2}};
+                            rightRect = {{0, directSurfH / 2}, {directSurfW, directSurfH / 2}};
+                        } else {
+                            leftRect = {{0, directSurfH / 2}, {directSurfW, directSurfH / 2}};
+                            rightRect = {{0, 0}, {directSurfW, directSurfH / 2}};
+                        }
                     } else {
-                        leftRect = {{0, 0}, {kDirectVideoW, kDirectVideoH}};
+                        leftRect = {{0, 0}, {directSurfW, directSurfH}};
                         rightRect = leftRect;
                     }
 
-                    const void* videoNext = extLayerSettings ? &videoLayerSettings : nullptr;
+                    const void* videoNext = nullptr;
+                    if (extLayerSettings) {
+                        videoLayerSettings.next = nullptr;
+                        videoNext = &videoLayerSettings;
+                    }
+                    if (extImageLayout) {
+                        videoImageLayout.next = const_cast<void*>(videoNext);
+                        videoNext = &videoImageLayout;
+                    }
                     if (projType == 0 || projType == 1) {
                         float horiz = (projType == 1) ? (2.0f * kPi) : kPi;
                         auto fillEq = [&](XrCompositionLayerEquirect2KHR& layer, XrEyeVisibility vis, const XrRect2Di& rect) {
@@ -2335,6 +2501,8 @@ Java_com_snapsub_android_vr_VrNativeBridge_nativeSetDirectVideoReady(
     engine->directVideoReady.store(ready == JNI_TRUE);
     if (width > 0 && height > 0) {
         engine->videoAspect.store(static_cast<float>(width) / static_cast<float>(height));
+        engine->pendingDirectW.store(width);
+        engine->pendingDirectH.store(height);
     }
 }
 
@@ -2467,7 +2635,7 @@ Java_com_snapsub_android_vr_VrNativeBridge_nativeSetQualityFilter(
     jint filterMode) {
     if (handle == 0L) return;
     auto* engine = reinterpret_cast<VrEngine*>(handle);
-    engine->qualityFilter.store(std::clamp(filterMode, 0, 2));
+    engine->qualityFilter.store(std::clamp(filterMode, 0, 3));
 }
 
 JNIEXPORT void JNICALL

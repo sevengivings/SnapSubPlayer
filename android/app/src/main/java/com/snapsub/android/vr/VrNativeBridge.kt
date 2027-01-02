@@ -17,10 +17,11 @@ object VrNativeBridge {
     const val STEREO_MONO = 3
     const val STEREO_COUNT = 4
 
-    const val FILTER_SMOOTH = 0
+    const val FILTER_MOIRE = 0
     const val FILTER_BALANCED = 1
     const val FILTER_SHARP = 2
-    const val FILTER_COUNT = 3
+    const val FILTER_AUTO = 3
+    const val FILTER_COUNT = 4
 
     const val SUB_EYE_BOTH = 0
     const val SUB_EYE_RIGHT = 1
@@ -63,10 +64,11 @@ object VrNativeBridge {
     }
 
     fun qualityFilterLabel(filter: Int): String = when (filter) {
-        FILTER_SMOOTH -> "화질: 부드럽게"
+        FILTER_AUTO -> "화질: 자동"
+        FILTER_MOIRE -> "화질: 모아레 억제"
         FILTER_BALANCED -> "화질: 균형"
         FILTER_SHARP -> "화질: 선명하게"
-        else -> "화질: 부드럽게"
+        else -> "화질: 자동"
     }
 
     fun subEyeModeLabel(mode: Int): String = when (mode) {

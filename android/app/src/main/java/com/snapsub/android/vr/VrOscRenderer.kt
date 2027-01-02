@@ -38,7 +38,7 @@ data class VrOscState(
     val isDraggingSeek: Boolean,
     val seekPreviewFraction: Float?,
     val directHqActive: Boolean = false,
-    val qualityFilter: Int = 2,
+    val qualityFilter: Int = VrNativeBridge.FILTER_AUTO,
     val subEyeMode: Int = 0,
 )
 
@@ -187,22 +187,22 @@ class VrOscRenderer {
         list += OscButton(
             BTN_QUALITY,
             VrNativeBridge.qualityFilterLabel(state.qualityFilter),
-            RectF(570f, r3Top, 746f, r3Bot),
+            RectF(568f, r3Top, 762f, r3Bot),
         )
         if (state.hasTranslator) {
             list += OscButton(
                 BTN_BILINGUAL,
                 if (state.bilingual) "병기 ON" else "병기 OFF",
-                RectF(756f, r3Top, 890f, r3Bot),
+                RectF(772f, r3Top, 904f, r3Bot),
                 active = state.bilingual,
             )
             list += OscButton(
                 BTN_STYLE,
                 styleLabelKo(state.style),
-                RectF(900f, r3Top, 1034f, r3Bot),
+                RectF(914f, r3Top, 1046f, r3Bot),
             )
         }
-        list += OscButton(BTN_CLOSE, "OSC 닫기", RectF(1098f, r3Top, 1246f, r3Bot))
+        list += OscButton(BTN_CLOSE, "OSC 닫기", RectF(1104f, r3Top, 1246f, r3Bot))
 
         return list
     }

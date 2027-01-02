@@ -47,7 +47,7 @@ class VrPlayerActivity : ComponentActivity() {
     private var subDistanceM: Float = 3.5f
     private var subPitchDeg: Float = -18.0f
     private var headFollow: Boolean = false
-    private var qualityFilter: Int = VrNativeBridge.FILTER_SHARP
+    private var qualityFilter: Int = VrNativeBridge.FILTER_AUTO
     private var subEyeMode: Int = VrNativeBridge.SUB_EYE_BOTH
 
     private var oscVisible: Boolean = true
@@ -119,14 +119,26 @@ class VrPlayerActivity : ComponentActivity() {
                 }
 
                 override fun onRenderedFirstFrame() {
+                    val vs = videoSize
+                    if (vs.width > 0 && vs.height > 0) {
+                        android.util.Log.i(
+                            "SnapSubVR",
+                            "Decoder first frame: ${vs.width}x${vs.height} direct=${activeSurfaceIsDirect == true}"
+                        )
+                    }
                     if (activeSurfaceIsDirect == true && vrHandle != 0L) {
-                        val vs = videoSize
                         VrNativeBridge.nativeSetDirectVideoReady(vrHandle, true, vs.width, vs.height)
                     }
                     pushOscUpdate()
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        android.util.Log.i(
+                            "SnapSubVR",
+                            "Decoder videoSizeChanged: ${videoSize.width}x${videoSize.height} par=${videoSize.pixelWidthHeightRatio} direct=${activeSurfaceIsDirect == true}"
+                        )
+                    }
                     if (activeSurfaceIsDirect == true && vrHandle != 0L && videoSize.width > 0 && videoSize.height > 0) {
                         VrNativeBridge.nativeSetDirectVideoReady(vrHandle, true, videoSize.width, videoSize.height)
                     }
